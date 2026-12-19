@@ -450,23 +450,76 @@ end
 
 print("[RoChess v14] Engine ready")
 -- ============================================================
--- GUI + AutoPlay + Arrow
+-- Part 3 (v15) - Algebraic notation + arrows + AutoPlay
 -- ============================================================
+
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
+
 pcall(function()
     local old = parentGui:FindFirstChild("RoChessHelperV14")
     if old then old:Destroy() end
+    local old2 = parentGui:FindFirstChild("RoChessHelperV15")
+    if old2 then old2:Destroy() end
+    local old3 = parentGui:FindFirstChild("RoChessArrowOverlay")
+    if old3 then old3:Destroy() end
 end)
 
+-- ============================================================
+-- Arrow overlay (separate ScreenGui on top)
+-- ============================================================
+local arrowGui = Instance.new("ScreenGui")
+arrowGui.Name = "RoChessArrowOverlay"
+arrowGui.ResetOnSpawn = false
+arrowGui.IgnoreGuiInset = true
+arrowGui.DisplayOrder = 9999
+arrowGui.Parent = parentGui
+
+-- My move arrow (green)
+local myShaft = Instance.new("Frame")
+myShaft.BackgroundColor3 = Color3.fromRGB(0, 220, 0)
+myShaft.BorderSizePixel = 0
+myShaft.Visible = false
+myShaft.ZIndex = 9999
+myShaft.AnchorPoint = Vector2.new(0.5, 0.5)
+myShaft.Parent = arrowGui
+
+local myHead = Instance.new("Frame")
+myHead.BackgroundColor3 = Color3.fromRGB(0, 220, 0)
+myHead.BorderSizePixel = 0
+myHead.Visible = false
+myHead.ZIndex = 9999
+myHead.AnchorPoint = Vector2.new(0.5, 0.5)
+myHead.Parent = arrowGui
+
+-- Opponent prediction arrow (red)
+local oppShaft = Instance.new("Frame")
+oppShaft.BackgroundColor3 = Color3.fromRGB(255, 80, 80)
+oppShaft.BorderSizePixel = 0
+oppShaft.Visible = false
+oppShaft.ZIndex = 9999
+oppShaft.AnchorPoint = Vector2.new(0.5, 0.5)
+oppShaft.Parent = arrowGui
+
+local oppHead = Instance.new("Frame")
+oppHead.BackgroundColor3 = Color3.fromRGB(255, 80, 80)
+oppHead.BorderSizePixel = 0
+oppHead.Visible = false
+oppHead.ZIndex = 9999
+oppHead.AnchorPoint = Vector2.new(0.5, 0.5)
+oppHead.Parent = arrowGui
+
+-- ============================================================
+-- Panel
+-- ============================================================
 local gui = Instance.new("ScreenGui")
-gui.Name = "RoChessHelperV14"
+gui.Name = "RoChessHelperV15"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
 gui.Parent = parentGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.new(0, 220, 0, 120)
+panel.Size = UDim2.new(0, 240, 0, 150)
 panel.Position = UDim2.new(0, 20, 0, 80)
 panel.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
 panel.BorderSizePixel = 0
@@ -476,19 +529,41 @@ panel.Parent = gui
 Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 
 local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -20, 0, 24)
+status.Size = UDim2.new(1, -20, 0, 20)
 status.Position = UDim2.new(0, 10, 0, 6)
-status.Text = "RoChess v14"
+status.Text = "RoChess v15"
 status.TextColor3 = Color3.fromRGB(200, 200, 200)
 status.BackgroundTransparency = 1
 status.Font = Enum.Font.Gotham
-status.TextSize = 12
+status.TextSize = 11
 status.TextXAlignment = Enum.TextXAlignment.Left
 status.Parent = panel
 
+local myMoveLabel = Instance.new("TextLabel")
+myMoveLabel.Size = UDim2.new(1, -20, 0, 22)
+myMoveLabel.Position = UDim2.new(0, 10, 0, 28)
+myMoveLabel.Text = "My move: -"
+myMoveLabel.TextColor3 = Color3.fromRGB(120, 220, 120)
+myMoveLabel.BackgroundTransparency = 1
+myMoveLabel.Font = Enum.Font.GothamBold
+myMoveLabel.TextSize = 13
+myMoveLabel.TextXAlignment = Enum.TextXAlignment.Left
+myMoveLabel.Parent = panel
+
+local oppMoveLabel = Instance.new("TextLabel")
+oppMoveLabel.Size = UDim2.new(1, -20, 0, 22)
+oppMoveLabel.Position = UDim2.new(0, 10, 0, 50)
+oppMoveLabel.Text = "Opp pred: -"
+oppMoveLabel.TextColor3 = Color3.fromRGB(255, 130, 130)
+oppMoveLabel.BackgroundTransparency = 1
+oppMoveLabel.Font = Enum.Font.GothamBold
+oppMoveLabel.TextSize = 13
+oppMoveLabel.TextXAlignment = Enum.TextXAlignment.Left
+oppMoveLabel.Parent = panel
+
 local findBtn = Instance.new("TextButton")
-findBtn.Size = UDim2.new(0, 95, 0, 28)
-findBtn.Position = UDim2.new(0, 10, 1, -38)
+findBtn.Size = UDim2.new(0, 100, 0, 30)
+findBtn.Position = UDim2.new(0, 10, 1, -40)
 findBtn.Text = "Find Move"
 findBtn.TextSize = 12
 findBtn.Font = Enum.Font.GothamBold
@@ -500,8 +575,8 @@ findBtn.Parent = panel
 Instance.new("UICorner", findBtn).CornerRadius = UDim.new(0, 6)
 
 local autoBtn = Instance.new("TextButton")
-autoBtn.Size = UDim2.new(0, 95, 0, 28)
-autoBtn.Position = UDim2.new(1, -105, 1, -38)
+autoBtn.Size = UDim2.new(0, 100, 0, 30)
+autoBtn.Position = UDim2.new(1, -110, 1, -40)
 autoBtn.Text = "Auto: Off"
 autoBtn.TextSize = 12
 autoBtn.Font = Enum.Font.GothamBold
@@ -512,16 +587,145 @@ autoBtn.Active = true
 autoBtn.Parent = panel
 Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
 
-local autoPlay = false
-local lastPly = -1
-
+-- ============================================================
+-- Notation helpers
+-- ============================================================
 local function toGameSquare(idx0)
-    -- 0-based engine index -> 1-based game square (a1=1)
     local f = idx0 % 8
     local r = math.floor(idx0 / 8)
     return (7 - r) * 8 + f + 1
 end
 
+local function indexToAlg(idx0)
+    local f = idx0 % 8
+    local r = math.floor(idx0 / 8)
+    local file = string.sub("abcdefgh", f + 1, f + 1)
+    local rank = 8 - r
+    return file .. tostring(rank)
+end
+
+local function formatNotation(move, boardRef)
+    if not move then return "-" end
+    local piece = boardRef[move.from] or ""
+    local letter = piece:upper()
+    if letter == "P" then letter = "" end
+    local from = indexToAlg(move.from)
+    local to = indexToAlg(move.to)
+    local sep = "-"
+    if move.captured and move.captured ~= "" then sep = "x" end
+    local notation = letter .. from .. sep .. to
+    if move.promo and move.promo ~= "" then
+        notation = notation .. "=" .. move.promo:upper()
+    end
+    return notation
+end
+
+-- ============================================================
+-- Arrow drawing
+-- ============================================================
+local function findSquareFrame(sq)
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pgui then return nil end
+    local chessUI = pgui:FindFirstChild("ChessUI")
+    if not chessUI then return nil end
+    local root = chessUI:FindFirstChild("Root")
+    if not root then return nil end
+    local boardFrame = root:FindFirstChild("Board")
+    if not boardFrame then return nil end
+    local squares = boardFrame:FindFirstChild("Squares")
+    if not squares then return nil end
+    local frame = squares:FindFirstChild("S" .. tostring(sq))
+    if frame and frame:IsA("GuiObject") then return frame end
+    return nil
+end
+
+local function drawArrowOn(from0, to0, shaft, head)
+    local sq1 = toGameSquare(from0)
+    local sq2 = toGameSquare(to0)
+    local fromFrame = findSquareFrame(sq1)
+    local toFrame = findSquareFrame(sq2)
+    if not fromFrame or not toFrame then
+        shaft.Visible = false
+        head.Visible = false
+        return
+    end
+    local a1 = fromFrame.AbsolutePosition
+    local a2 = toFrame.AbsolutePosition
+    local s1 = fromFrame.AbsoluteSize
+    local x1, y1 = a1.X + s1.X / 2, a1.Y + s1.Y / 2
+    local x2, y2 = a2.X + s1.X / 2, a2.Y + s1.Y / 2
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx*dx + dy*dy)
+    if len < 1 then return end
+    local cell = s1.X
+    local startPad = cell * 0.30
+    local endPad = cell * 0.35
+    local sx = x1 + dx/len * startPad
+    local sy = y1 + dy/len * startPad
+    local ex = x2 - dx/len * endPad
+    local ey = y2 - dy/len * endPad
+    local shaftLen = math.sqrt((ex-sx)^2 + (ey-sy)^2)
+    local angle = math.deg(math.atan2(dy, dx))
+    shaft.Size = UDim2.new(0, shaftLen, 0, math.max(6, cell * 0.18))
+    shaft.Position = UDim2.new(0, (sx + ex) / 2, 0, (sy + ey) / 2)
+    shaft.Rotation = angle
+    shaft.Visible = true
+    head.Size = UDim2.new(0, cell * 0.35, 0, cell * 0.35)
+    head.Position = UDim2.new(0, ex, 0, ey)
+    head.Rotation = angle + 45
+    head.Visible = true
+end
+
+local function clearArrows()
+    myShaft.Visible = false
+    myHead.Visible = false
+    oppShaft.Visible = false
+    oppHead.Visible = false
+end
+
+-- ============================================================
+-- Best move + opponent prediction
+-- ============================================================
+local SEARCH_DEPTH = 3
+
+local function findBestWithOpp()
+    local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+    local moves = legalMoves(st)
+    if #moves == 0 then return nil, nil, "-", "-" end
+
+    -- My best move
+    local best, bestScore = nil, -math.huge
+    for _, m in ipairs(moves) do
+        local undo = makeMove(st, m)
+        local score = -search(st, SEARCH_DEPTH - 1, -math.huge, math.huge, 0)
+        unmakeMove(st, m, undo)
+        if score > bestScore then bestScore = score; best = m end
+    end
+    if not best then return nil, nil, "-", "-" end
+
+    -- Notation for my move (board is pre-move here)
+    local myNot = formatNotation(best, st.b)
+
+    -- Apply my move, find opponent's best response
+    local undo = makeMove(st, best)
+    local oppMoves = legalMoves(st)
+    local oppBest, oppBestScore = nil, -math.huge
+    for _, m in ipairs(oppMoves) do
+        local undo2 = makeMove(st, m)
+        local score = -search(st, SEARCH_DEPTH - 1, -math.huge, math.huge, 0)
+        unmakeMove(st, m, undo2)
+        if score > oppBestScore then oppBestScore = score; oppBest = m end
+    end
+    -- Notation for opponent (board is post-my-move here)
+    local oppNot = oppBest and formatNotation(oppBest, st.b) or "-"
+    unmakeMove(st, best, undo)
+
+    return best, oppBest, myNot, oppNot
+end
+
+-- ============================================================
+-- Execute move in game
+-- ============================================================
 local function performMove(move)
     local fromSq = toGameSquare(move.from)
     local toSq = toGameSquare(move.to)
@@ -539,48 +743,78 @@ local function performMove(move)
         end
     end)
     if not ok then
-        warn("[RoChess v14] performMove error:", res)
+        warn("[RoChess v15] performMove error:", res)
         return false
     end
     return res ~= false
 end
 
+-- ============================================================
+-- Auto Play
+-- ============================================================
+local autoPlay = false
+local lastPly = -1
+
 local function autoPlayTick()
     if not autoPlay then return end
-    syncState()
     local s = App.session
-    if not s then return end
-    local ply = s.ucis and #s.ucis or 0
+    if not s or not s.ucis then return end
+    local ply = #s.ucis
     if ply == lastPly then return end
     lastPly = ply
-    if sideToMove ~= "w" then return end -- adjust if you play black
-    local move = findBestMove()
-    if move then
-        performMove(move)
+    syncState()
+    if sideToMove ~= "w" then return end
+
+    local myMove, oppMove, myNot, oppNot = findBestWithOpp()
+    if myMove then
+        myMoveLabel.Text = "My move: " .. myNot
+        oppMoveLabel.Text = "Opp pred: " .. oppNot
+        drawArrowOn(myMove.from, myMove.to, myShaft, myHead)
+        if oppMove then
+            drawArrowOn(oppMove.from, oppMove.to, oppShaft, oppHead)
+        end
+        performMove(myMove)
     end
 end
 
+-- ============================================================
+-- Button handlers
+-- ============================================================
 findBtn.Activated:Connect(function()
+    clearArrows()
+    status.Text = "Thinking..."
     syncState()
-    local move = findBestMove()
-    if move then
-        status.Text = "Best: " .. tostring(move.from) .. " -> " .. tostring(move.to)
-        -- optionally draw arrow here
+    local myMove, oppMove, myNot, oppNot = findBestWithOpp()
+    if myMove then
+        myMoveLabel.Text = "My move: " .. myNot
+        oppMoveLabel.Text = "Opp pred: " .. oppNot
+        drawArrowOn(myMove.from, myMove.to, myShaft, myHead)
+        if oppMove then
+            drawArrowOn(oppMove.from, oppMove.to, oppShaft, oppHead)
+        end
+        status.Text = "Best found"
     else
-        status.Text = "No move found"
+        status.Text = "No move"
     end
 end)
 
 autoBtn.Activated:Connect(function()
     autoPlay = not autoPlay
     autoBtn.Text = autoPlay and "Auto: On" or "Auto: Off"
+    if not autoPlay then
+        clearArrows()
+        myMoveLabel.Text = "My move: -"
+        oppMoveLabel.Text = "Opp pred: -"
+    else
+        lastPly = -1  -- force recompute
+    end
 end)
 
 task.spawn(function()
     while gui.Parent do
         autoPlayTick()
-        task.wait(0.5)
+        task.wait(0.3)
     end
 end)
 
-print("[RoChess v14] LOADED! Panel top-left.")
+print("[RoChess v15] LOADED! Panel top-left.")
