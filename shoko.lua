@@ -1,41 +1,60 @@
 -- ============================================================
--- Chess Helper v10 | Strong engine + clear pieces + player-side only
--- Based on open-source patterns (CHESS!!.lua, Robly Chess Bot)
+-- Chess Helper v11 | Uses RoChess internal modules
+-- Engine + Bot + App.session
 -- ============================================================
-print("[Chess v10] START")
+print("[Chess v11] START")
 
-local player = game:GetService("Players").LocalPlayer
-local parentGui = player:WaitForChild("PlayerGui")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+-- Load the game's own modules
+local Chess = ReplicatedStorage:WaitForChild("Chess", 15)
+if not Chess then
+    warn("[Chess v11] Chess module not found. Join RoChess first.")
+    return
+end
+
+local Engine = require(Chess:WaitForChild("Engine"))
+local Bot = require(Chess:WaitForChild("Bot"))
+
+local VortexBot
 pcall(function()
-    local old = parentGui:FindFirstChild("DeltaChessHelper")
-    if old then old:Destroy() end
+    VortexBot = require(Chess:WaitForChild("VortexBot"))
 end)
 
+local App
+pcall(function()
+    App = require(ReplicatedStorage:WaitForChild("ChessClient"):WaitForChild("App"))
+end)
+
+local Config = {
+    useVortex = false,      -- true = server engine (stronger, slower)
+    depth = 12,             -- search depth for Bot.analyse
+    searchTime = 1.0,       -- seconds per analysis
+    autoPlay = false,       -- auto-execute best move
+    playerSide = "w",       -- "w" or "b"
+    showArrow = true,
+}
+
+local state = {
+    lastPly = -1,
+    bestMove = nil,
+    bestScore = nil,
+    thinking = false,
+}
+
+print("[Chess v11] Modules loaded")
+-- ============================================================
+-- Board state from session.ucis (UCI moves)
+-- ============================================================
 local board = {}
 for i = 1, 64 do board[i] = "" end
 local sideToMove = "w"
 local castling = { wK = true, wQ = true, bK = true, bQ = true }
 local enPassant = nil
+
 local FILES = "abcdefgh"
-
--- Which side the player is (engine only calculates for this side)
-local playerSide = "w"  -- change to "b" if you play Black
-
--- Piece display: "unicode" (with variation selector) or "image"
-local PIECE_MODE = "unicode"
-
--- Unicode pieces with Variation Selector 16 (forces emoji display)
-local UNICODE = {
-    wp = "♙️", wn = "♘️", wb = "♗️", wr = "♖️", wq = "♕️", wk = "♔️",
-    bp = "♟️", bn = "♞️", bb = "♝️", br = "♜️", bq = "♛️", bk = "♚️",
-}
-
--- Image IDs (fill with real rbxassetid if you prefer images)
-local IMAGE_IDS = {
-    wp = "", wn = "", wb = "", wr = "", wq = "", wk = "",
-    bp = "", bn = "", bb = "", br = "", bq = "", bk = "",
-}
-
 local function idx(f, r) return r * 8 + f + 1 end
 local function fromIdx(i) return (i - 1) % 8, math.floor((i - 1) / 8) end
 local function inBounds(f, r) return f >= 0 and f <= 7 and r >= 0 and r <= 7 end
@@ -79,439 +98,89 @@ local function setupFromFEN(fen)
         if f and r then enPassant = { file = f-1, rank = r-1 } end
     end
 end
-setupFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-print("[Chess v10] State ready, playerSide=" .. playerSide)
-function isSquareAttacked(b, f, r, attackerColor)
-    for _, d in ipairs({{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}) do
-        local tf, tr = f + d[1], r + d[2]
-        if inBounds(tf, tr) then
-            local p = b[idx(tf, tr)]
-            if p ~= "" and pieceColor(p) == attackerColor and pieceType(p) == "n" then return true end
-        end
-    end
-    local pawnFromRank = r - ((attackerColor == "w") and 1 or -1)
-    for _, df in ipairs({-1, 1}) do
-        local tf = f + df
-        if inBounds(tf, pawnFromRank) then
-            local p = b[idx(tf, pawnFromRank)]
-            if p ~= "" and pieceColor(p) == attackerColor and pieceType(p) == "p" then return true end
-        end
-    end
-    for df = -1, 1 do for dr = -1, 1 do
-        if not (df == 0 and dr == 0) then
-            local tf, tr = f + df, r + dr
-            if inBounds(tf, tr) then
-                local p = b[idx(tf, tr)]
-                if p ~= "" and pieceColor(p) == attackerColor and pieceType(p) == "k" then return true end
-            end
-        end
-    end end
-    for _, d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
-        local tf, tr = f + d[1], r + d[2]
-        while inBounds(tf, tr) do
-            local p = b[idx(tf, tr)]
-            if p ~= "" then
-                if pieceColor(p) == attackerColor and (pieceType(p) == "r" or pieceType(p) == "q") then return true end
-                break
-            end
-            tf, tr = tf + d[1], tr + d[2]
-        end
-    end
-    for _, d in ipairs({{1,1},{1,-1},{-1,1},{-1,-1}}) do
-        local tf, tr = f + d[1], r + d[2]
-        while inBounds(tf, tr) do
-            local p = b[idx(tf, tr)]
-            if p ~= "" then
-                if pieceColor(p) == attackerColor and (pieceType(p) == "b" or pieceType(p) == "q") then return true end
-                break
-            end
-            tf, tr = tf + d[1], tr + d[2]
-        end
-    end
-    return false
-end
 
-function findKing(b, color)
-    for i = 1, 64 do
-        local p = b[i]
-        if p ~= "" and p:sub(1,1) == color and p:sub(2,2) == "k" then return fromIdx(i) end
-    end
-    return nil, nil
-end
-
-function inCheck(b, color)
-    local f, r = findKing(b, color)
-    if not f then return false end
-    return isSquareAttacked(b, f, r, (color == "w") and "b" or "w")
-end
-
-function generatePseudoMoves(b, color, castlingTbl, epTbl)
-    local moves = {}
-    for i = 1, 64 do
-        local p = b[i]
-        if p ~= "" and pieceColor(p) == color then
-            local f, r = fromIdx(i)
-            local t = pieceType(p)
-            local function add(tf, tr, flags)
-                if inBounds(tf, tr) then
-                    local ti = idx(tf, tr)
-                    local target = b[ti]
-                    if target == "" or pieceColor(target) ~= color then
-                        local m = { from = i, to = ti }
-                        if flags then for k, v in pairs(flags) do m[k] = v end end
-                        table.insert(moves, m)
-                    end
-                end
-            end
-            if t == "p" then
-                local dir = (color == "w") and 1 or -1
-                local startRank = (color == "w") and 1 or 6
-                local promoRank = (color == "w") and 7 or 0
-                if inBounds(f, r + dir) and b[idx(f, r + dir)] == "" then
-                    if r + dir == promoRank then
-                        for _, pr in ipairs({"q","r","b","n"}) do add(f, r + dir, { promo = pr }) end
-                    else add(f, r + dir) end
-                    if r == startRank and b[idx(f, r + 2*dir)] == "" then add(f, r + 2*dir, { doublePawn = true }) end
-                end
-                for _, df in ipairs({-1, 1}) do
-                    local tf, tr = f + df, r + dir
-                    if inBounds(tf, tr) then
-                        local target = b[idx(tf, tr)]
-                        if target ~= "" and pieceColor(target) ~= color then
-                            if tr == promoRank then
-                                for _, pr in ipairs({"q","r","b","n"}) do add(tf, tr, { promo = pr }) end
-                            else add(tf, tr) end
-                        elseif target == "" and epTbl and epTbl.file == tf and epTbl.rank == tr then
-                            add(tf, tr, { enPassant = true })
-                        end
-                    end
-                end
-            elseif t == "n" then
-                for _, d in ipairs({{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}) do
-                    add(f + d[1], r + d[2])
-                end
-            elseif t == "b" or t == "r" or t == "q" then
-                local dirs
-                if t == "b" then dirs = {{1,1},{1,-1},{-1,1},{-1,-1}}
-                elseif t == "r" then dirs = {{1,0},{-1,0},{0,1},{0,-1}}
-                else dirs = {{1,1},{1,-1},{-1,1},{-1,-1},{1,0},{-1,0},{0,1},{0,-1}} end
-                for _, d in ipairs(dirs) do
-                    local tf, tr = f + d[1], r + d[2]
-                    while inBounds(tf, tr) do
-                        local target = b[idx(tf, tr)]
-                        if target == "" then table.insert(moves, { from = i, to = idx(tf, tr) })
-                        else
-                            if pieceColor(target) ~= color then table.insert(moves, { from = i, to = idx(tf, tr) }) end
-                            break
-                        end
-                        tf, tr = tf + d[1], tr + d[2]
-                    end
-                end
-            elseif t == "k" then
-                for df = -1, 1 do for dr = -1, 1 do
-                    if not (df == 0 and dr == 0) then add(f + df, r + dr) end
-                end end
-                if color == "w" and r == 0 and f == 4 then
-                    if castlingTbl.wK and b[idx(5,0)] == "" and b[idx(6,0)] == "" and pieceType(b[idx(7,0)]) == "r" then
-                        if not isSquareAttacked(b,4,0,"b") and not isSquareAttacked(b,5,0,"b") and not isSquareAttacked(b,6,0,"b") then
-                            table.insert(moves, { from = i, to = idx(6,0), castle = "K" })
-                        end
-                    end
-                    if castlingTbl.wQ and b[idx(3,0)] == "" and b[idx(2,0)] == "" and b[idx(1,0)] == "" and pieceType(b[idx(0,0)]) == "r" then
-                        if not isSquareAttacked(b,4,0,"b") and not isSquareAttacked(b,3,0,"b") and not isSquareAttacked(b,2,0,"b") then
-                            table.insert(moves, { from = i, to = idx(2,0), castle = "Q" })
-                        end
-                    end
-                elseif color == "b" and r == 7 and f == 4 then
-                    if castlingTbl.bK and b[idx(5,7)] == "" and b[idx(6,7)] == "" and pieceType(b[idx(7,7)]) == "r" then
-                        if not isSquareAttacked(b,4,7,"w") and not isSquareAttacked(b,5,7,"w") and not isSquareAttacked(b,6,7,"w") then
-                            table.insert(moves, { from = i, to = idx(6,7), castle = "K" })
-                        end
-                    end
-                    if castlingTbl.bQ and b[idx(3,7)] == "" and b[idx(2,7)] == "" and b[idx(1,7)] == "" and pieceType(b[idx(0,7)]) == "r" then
-                        if not isSquareAttacked(b,4,7,"w") and not isSquareAttacked(b,3,7,"w") and not isSquareAttacked(b,2,7,"w") then
-                            table.insert(moves, { from = i, to = idx(2,7), castle = "Q" })
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return moves
-end
-
-function makeMove(b, m, castlingTbl, epTbl)
-    local nb = cloneBoard(b)
-    local nc = cloneCastling(castlingTbl)
-    local nep = nil
-    local piece = nb[m.from]
+local function applyUciMove(uci)
+    local fromFile = FILES:find(uci:sub(1,1)) - 1
+    local fromRank = tonumber(uci:sub(2,2)) - 1
+    local toFile = FILES:find(uci:sub(3,3)) - 1
+    local toRank = tonumber(uci:sub(4,4)) - 1
+    local fromI = idx(fromFile, fromRank)
+    local toI = idx(toFile, toRank)
+    local piece = board[fromI]
+    if piece == "" then return end
     local color = pieceColor(piece)
     local t = pieceType(piece)
-    nb[m.to] = piece
-    nb[m.from] = ""
-    if m.promo then nb[m.to] = color .. m.promo end
-    if m.enPassant then
-        local tf, tr = fromIdx(m.to)
-        nb[idx(tf, (color=="w") and (tr-1) or (tr+1))] = ""
+
+    board[toI] = piece
+    board[fromI] = ""
+
+    -- Promotion
+    local promo = uci:sub(5,5)
+    if promo and promo ~= "" then
+        board[toI] = color .. promo:lower()
     end
-    if m.doublePawn then
-        local tf, tr = fromIdx(m.to)
-        nep = { file = tf, rank = (color=="w") and (tr-1) or (tr+1) }
+
+    -- En passant capture
+    if t == "p" and fromFile ~= toFile then
+        local capRank = (color == "w") and (toRank - 1) or (toRank + 1)
+        board[idx(toFile, capRank)] = ""
     end
-    if m.castle == "K" then
-        if color == "w" then nb[idx(5,0)] = nb[idx(7,0)]; nb[idx(7,0)] = ""
-        else nb[idx(5,7)] = nb[idx(7,7)]; nb[idx(7,7)] = "" end
-    elseif m.castle == "Q" then
-        if color == "w" then nb[idx(3,0)] = nb[idx(0,0)]; nb[idx(0,0)] = ""
-        else nb[idx(3,7)] = nb[idx(0,7)]; nb[idx(0,7)] = "" end
-    end
-    if t == "k" then
-        if color == "w" then nc.wK = false; nc.wQ = false else nc.bK = false; nc.bQ = false end
-    end
-    if t == "r" then
-        local f, r = fromIdx(m.from)
-        if color == "w" then
-            if f == 0 and r == 0 then nc.wQ = false end
-            if f == 7 and r == 0 then nc.wK = false end
-        else
-            if f == 0 and r == 7 then nc.bQ = false end
-            if f == 7 and r == 7 then nc.bK = false end
-        end
-    end
-    local tf, tr = fromIdx(m.to)
-    if tf == 0 and tr == 0 then nc.wQ = false end
-    if tf == 7 and tr == 0 then nc.wK = false end
-    if tf == 0 and tr == 7 then nc.bQ = false end
-    if tf == 7 and tr == 7 then nc.bK = false end
-    return nb, nc, nep
-end
 
-function generateLegalMoves(b, color, castlingTbl, epTbl)
-    local pseudo = generatePseudoMoves(b, color, castlingTbl, epTbl)
-    local legal = {}
-    for _, m in ipairs(pseudo) do
-        local nb = makeMove(b, m, castlingTbl, epTbl)
-        if not inCheck(nb, color) then table.insert(legal, m) end
-    end
-    return legal
-end
-
-function applyMove(b, m, castlingTbl, epTbl)
-    local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-    for i = 1, 64 do b[i] = nb[i] end
-    castlingTbl.wK, castlingTbl.wQ = nc.wK, nc.wQ
-    castlingTbl.bK, castlingTbl.bQ = nc.bK, nc.bQ
-    enPassant = nep
-end
-print("[Chess v10] Rules ready")
--- ============================================================
--- Engine: Negamax + Alpha-Beta + Quiescence + Killer Moves + PST
--- ============================================================
-local VALUES = { p=100, n=320, b=330, r=500, q=900, k=0 }
-
-local PST = {
-    p = {
-        0,0,0,0,0,0,0,0,
-        50,50,50,50,50,50,50,50,
-        10,10,20,30,30,20,10,10,
-        5,5,10,25,25,10,5,5,
-        0,0,0,20,20,0,0,0,
-        5,-5,-10,0,0,-10,-5,5,
-        5,10,10,-20,-20,10,10,5,
-        0,0,0,0,0,0,0,0,
-    },
-    n = {
-        -50,-40,-30,-30,-30,-30,-40,-50,
-        -40,-20,0,0,0,0,-20,-40,
-        -30,0,10,15,15,10,0,-30,
-        -30,5,15,20,20,15,5,-30,
-        -30,0,15,20,20,15,0,-30,
-        -30,5,10,15,15,10,5,-30,
-        -40,-20,0,5,5,0,-20,-40,
-        -50,-40,-30,-30,-30,-30,-40,-50,
-    },
-    b = {
-        -20,-10,-10,-10,-10,-10,-10,-20,
-        -10,0,0,0,0,0,0,-10,
-        -10,0,5,10,10,5,0,-10,
-        -10,5,5,10,10,5,5,-10,
-        -10,0,10,10,10,10,0,-10,
-        -10,10,10,10,10,10,10,-10,
-        -10,5,0,0,0,0,5,-10,
-        -20,-10,-10,-10,-10,-10,-10,-20,
-    },
-    r = {
-        0,0,0,0,0,0,0,0,
-        5,10,10,10,10,10,10,5,
-        -5,0,0,0,0,0,0,-5,
-        -5,0,0,0,0,0,0,-5,
-        -5,0,0,0,0,0,0,-5,
-        -5,0,0,0,0,0,0,-5,
-        -5,0,0,0,0,0,0,-5,
-        0,0,0,5,5,0,0,0,
-    },
-    q = {
-        -20,-10,-10,-5,-5,-10,-10,-20,
-        -10,0,0,0,0,0,0,-10,
-        -10,0,5,5,5,5,0,-10,
-        -5,0,5,5,5,5,0,-5,
-        0,0,5,5,5,5,0,-5,
-        -10,5,5,5,5,5,0,-10,
-        -10,0,5,0,0,0,0,-10,
-        -20,-10,-10,-5,-5,-10,-10,-20,
-    },
-    k = {
-        -30,-40,-40,-50,-50,-40,-40,-30,
-        -30,-40,-40,-50,-50,-40,-40,-30,
-        -30,-40,-40,-50,-50,-40,-40,-30,
-        -30,-40,-40,-50,-50,-40,-40,-30,
-        -20,-30,-30,-40,-40,-30,-30,-20,
-        -10,-20,-20,-20,-20,-20,-20,-10,
-        20,20,0,0,0,0,20,20,
-        20,30,10,0,0,10,30,20,
-    },
-}
-
-local function pstBonus(t, idx0, color)
-    local tbl = PST[t]
-    if not tbl then return 0 end
-    local pos = idx0 + 1
-    if color == "b" then pos = 65 - pos end
-    return tbl[pos] or 0
-end
-
-function evaluate(b)
-    local score = 0
-    for i = 1, 64 do
-        local p = b[i]
-        if p ~= "" then
-            local c = pieceColor(p)
-            local t = pieceType(p)
-            local v = VALUES[t] or 0
-            local bonus = pstBonus(t, i - 1, c)
-            if c == "w" then score = score + v + bonus
-            else score = score - v - bonus end
-        end
-    end
-    return score
-end
-
--- Killer moves table: killers[depth] = {move1, move2}
-local killers = {}
-
-local function orderMoves(b, moves, depth)
-    local k = killers[depth]
-    table.sort(moves, function(a, c)
-        -- Killer moves first
-        if k then
-            local ak = (k[1] and k[1].from == a.from and k[1].to == a.to) or
-                       (k[2] and k[2].from == a.from and k[2].to == a.to)
-            local ck = (k[1] and k[1].from == c.from and k[1].to == c.to) or
-                       (k[2] and k[2].from == c.from and k[2].to == c.to)
-            if ak and not ck then return true end
-            if ck and not ak then return false end
-        end
-        -- Captures by MVV-LVA
-        local va = 0
-        local vc = 0
-        if b[a.to] ~= "" then
-            va = (VALUES[pieceType(b[a.to])] or 0) * 10 - (VALUES[pieceType(b[a.from])] or 0)
-        end
-        if b[c.to] ~= "" then
-            vc = (VALUES[pieceType(b[c.to])] or 0) * 10 - (VALUES[pieceType(b[c.from])] or 0)
-        end
-        return va > vc
-    end)
-    return moves
-end
-
-local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl, depth)
-    local standPat = evaluate(b)
-    if maximizing then
-        if standPat >= beta then return beta end
-        if standPat > alpha then alpha = standPat end
+    -- Double pawn push -> set en passant
+    if t == "p" and math.abs(toRank - fromRank) == 2 then
+        enPassant = { file = fromFile, rank = (color == "w") and (fromRank + 1) or (fromRank - 1) }
     else
-        if standPat <= alpha then return alpha end
-        if standPat < beta then beta = standPat end
+        enPassant = nil
     end
-    local color = maximizing and "w" or "b"
-    local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
-    local captures = {}
-    for _, m in ipairs(moves) do
-        if b[m.to] ~= "" then table.insert(captures, m) end
-    end
-    orderMoves(b, captures, depth)
-    for _, m in ipairs(captures) do
-        local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-        local v = quiescence(nb, alpha, beta, not maximizing, nc, nep, depth + 1)
-        if maximizing then
-            if v >= beta then return beta end
-            if v > alpha then alpha = v end
-        else
-            if v <= alpha then return alpha end
-            if v < beta then beta = v end
+
+    -- Castling: move rook
+    if t == "k" and math.abs(toFile - fromFile) == 2 then
+        if toFile == 6 then -- kingside
+            board[idx(5, fromRank)] = board[idx(7, fromRank)]
+            board[idx(7, fromRank)] = ""
+        elseif toFile == 2 then -- queenside
+            board[idx(3, fromRank)] = board[idx(0, fromRank)]
+            board[idx(0, fromRank)] = ""
         end
     end
-    return maximizing and alpha or beta
+
+    sideToMove = (sideToMove == "w") and "b" or "w"
 end
 
-function negamax(b, depth, alpha, beta, color, castlingTbl, epTbl)
-    if depth == 0 then
-        return quiescence(b, alpha, beta, color == "w", castlingTbl, epTbl, 0)
+function syncBoard()
+    local session = App and App.session
+    if not session then return false end
+    local ucis = session.ucis
+    if type(ucis) ~= "table" then return false end
+    if #ucis == state.lastPly then return false end
+    state.lastPly = #ucis
+    setupFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+    for _, uci in ipairs(ucis) do
+        applyUciMove(uci)
     end
-    local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
-    if #moves == 0 then
-        if inCheck(b, color) then return -100000 end
-        return 0
-    end
-    orderMoves(b, moves, depth)
-    local best = -math.huge
-    local bestMove = nil
-    for _, m in ipairs(moves) do
-        local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-        local v = -negamax(nb, depth-1, -beta, -alpha, (color=="w") and "b" or "w", nc, nep)
-        if v > best then
-            best = v
-            bestMove = m
-        end
-        if best > alpha then alpha = best end
-        if beta <= alpha then
-            -- Store killer move
-            killers[depth] = killers[depth] or {}
-            if not killers[depth][1] or killers[depth][1].from ~= m.from or killers[depth][1].to ~= m.to then
-                killers[depth][2] = killers[depth][1]
-                killers[depth][1] = m
-            end
-            break
-        end
-    end
-    return best
+    return true
 end
 
-local SEARCH_DEPTH = 4
-local TIME_LIMIT = 2.0  -- seconds
-
-function findBestMove(b, color, castlingTbl, epTbl)
-    local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
-    if #moves == 0 then return nil end
-    orderMoves(b, moves, 0)
-    local bestMove, bestVal = nil, -math.huge
-    local start = os.clock()
-    killers = {}
-    for d = 1, SEARCH_DEPTH do
-        local localBest, localVal = nil, -math.huge
-        for _, m in ipairs(moves) do
-            local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-            local v = -negamax(nb, d-1, -math.huge, math.huge, (color=="w") and "b" or "w", nc, nep)
-            if v > localVal then localVal = v; localBest = m end
-            if os.clock() - start > TIME_LIMIT then break end
-        end
-        if localBest then bestMove = localBest; bestVal = localVal end
-        if os.clock() - start > TIME_LIMIT then break end
-    end
-    return bestMove, bestVal
+function isMyTurn()
+    local session = App and App.session
+    if not session then return false end
+    local ok, res = pcall(function()
+        return session:isMyTurn()
+    end)
+    if ok then return res end
+    return sideToMove == Config.playerSide
 end
-print("[Chess v10] Engine ready (negamax, depth=" .. SEARCH_DEPTH .. ", time limit=" .. TIME_LIMIT .. "s)")
+
+print("[Chess v11] Board sync ready")
+-- ============================================================
+-- GUI
+-- ============================================================
+local parentGui = LocalPlayer:WaitForChild("PlayerGui")
+pcall(function()
+    local old = parentGui:FindFirstChild("DeltaChessHelper")
+    if old then old:Destroy() end
+end)
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "DeltaChessHelper"
 gui.ResetOnSpawn = false
@@ -524,10 +193,10 @@ local CELL = 44
 local BOARD_SIZE = CELL * 8
 
 local logoBtn = Instance.new("TextButton")
-logoBtn.Size = UDim2.new(0, 110, 0, 50)
+logoBtn.Size = UDim2.new(0, 120, 0, 50)
 logoBtn.Position = UDim2.new(0, 20, 0, 80)
-logoBtn.Text = "♞ CHESS"
-logoBtn.TextSize = 20
+logoBtn.Text = "♞ CHESS v11"
+logoBtn.TextSize = 18
 logoBtn.Font = Enum.Font.GothamBold
 logoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 logoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
@@ -540,8 +209,8 @@ local ls = Instance.new("UIStroke")
 ls.Color = Color3.fromRGB(120, 180, 255); ls.Thickness = 3; ls.Parent = logoBtn
 
 local boardFrame = Instance.new("Frame")
-boardFrame.Size = UDim2.new(0, BOARD_SIZE + 40, 0, BOARD_SIZE + 130)
-boardFrame.Position = UDim2.new(0.5, -(BOARD_SIZE+40)/2, 0.5, -(BOARD_SIZE+130)/2)
+boardFrame.Size = UDim2.new(0, BOARD_SIZE + 40, 0, BOARD_SIZE + 140)
+boardFrame.Position = UDim2.new(0.5, -(BOARD_SIZE+40)/2, 0.5, -(BOARD_SIZE+140)/2)
 boardFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
 boardFrame.BorderSizePixel = 0
 boardFrame.Visible = false
@@ -555,7 +224,7 @@ fs.Color = Color3.fromRGB(80, 80, 100); fs.Thickness = 1.5; fs.Parent = boardFra
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -90, 0, 30)
 title.Position = UDim2.new(0, 12, 0, 6)
-title.Text = "Chess Helper v10"
+title.Text = "Chess Helper v11"
 title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
@@ -604,20 +273,46 @@ arrowHead.Parent = boardHolder
 
 local suggestLabel = Instance.new("TextLabel")
 suggestLabel.Size = UDim2.new(1, -40, 0, 34)
-suggestLabel.Position = UDim2.new(0, 20, 1, -86)
+suggestLabel.Position = UDim2.new(0, 20, 1, -96)
 suggestLabel.BackgroundColor3 = Color3.fromRGB(50, 50, 62)
 suggestLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 suggestLabel.Font = Enum.Font.GothamBold
-suggestLabel.TextSize = 14
-suggestLabel.Text = "Select a piece, then a target..."
+suggestLabel.TextSize = 13
+suggestLabel.Text = "Tap Find Move"
 suggestLabel.Parent = boardFrame
 Instance.new("UICorner", suggestLabel).CornerRadius = UDim.new(0, 8)
 
+local findBtn = Instance.new("TextButton")
+findBtn.Size = UDim2.new(0, 120, 0, 30)
+findBtn.Position = UDim2.new(0, 20, 1, -56)
+findBtn.Text = "Find Best Move"
+findBtn.TextSize = 12
+findBtn.Font = Enum.Font.GothamBold
+findBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+findBtn.BackgroundColor3 = Color3.fromRGB(60, 130, 90)
+findBtn.BorderSizePixel = 0
+findBtn.Active = true
+findBtn.Parent = boardFrame
+Instance.new("UICorner", findBtn).CornerRadius = UDim.new(0, 6)
+
+local autoBtn = Instance.new("TextButton")
+autoBtn.Size = UDim2.new(0, 100, 0, 30)
+autoBtn.Position = UDim2.new(0, 150, 1, -56)
+autoBtn.Text = "Auto Play: Off"
+autoBtn.TextSize = 12
+autoBtn.Font = Enum.Font.GothamBold
+autoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+autoBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
+autoBtn.BorderSizePixel = 0
+autoBtn.Active = true
+autoBtn.Parent = boardFrame
+Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
+
 local sideBtn = Instance.new("TextButton")
-sideBtn.Size = UDim2.new(0, 120, 0, 30)
-sideBtn.Position = UDim2.new(0, 20, 1, -46)
+sideBtn.Size = UDim2.new(0, 100, 0, 30)
+sideBtn.Position = UDim2.new(1, -120, 1, -56)
 sideBtn.Text = "Side: White"
-sideBtn.TextSize = 13
+sideBtn.TextSize = 12
 sideBtn.Font = Enum.Font.GothamBold
 sideBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 sideBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
@@ -626,137 +321,107 @@ sideBtn.Active = true
 sideBtn.Parent = boardFrame
 Instance.new("UICorner", sideBtn).CornerRadius = UDim.new(0, 6)
 
-local clearArrowBtn = Instance.new("TextButton")
-clearArrowBtn.Size = UDim2.new(0, 110, 0, 30)
-clearArrowBtn.Position = UDim2.new(1, -130, 1, -46)
-clearArrowBtn.Text = "Clear arrow"
-clearArrowBtn.TextSize = 13
-clearArrowBtn.Font = Enum.Font.GothamBold
-clearArrowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-clearArrowBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
-clearArrowBtn.BorderSizePixel = 0
-clearArrowBtn.Active = true
-clearArrowBtn.Parent = boardFrame
-Instance.new("UICorner", clearArrowBtn).CornerRadius = UDim.new(0, 6)
-print("[Chess v10] GUI built")
-local buttons = {}
-local selectedSquare = nil
-local highlightMoves = {}
-
-function renderBoard()
-    for i = 1, 64 do
-        local btn = buttons[i]
-        if btn then
-            local piece = board[i]
-            if PIECE_MODE == "unicode" then
-                btn.Text = piece ~= "" and UNICODE[piece] or ""
-            else
-                btn.Text = piece ~= "" and UNICODE[piece] or ""  -- fallback
-            end
-            if selectedSquare == i then
-                btn.BackgroundColor3 = Color3.fromRGB(100, 160, 255)
-            elseif highlightMoves[i] then
-                btn.BackgroundColor3 = Color3.fromRGB(120, 210, 120)
-            else
-                local f, r = fromIdx(i)
-                if (f + r) % 2 == 1 then
-                    btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
-                else
-                    btn.BackgroundColor3 = Color3.fromRGB(181, 136, 99)
-                end
-            end
-            if piece ~= "" and piece:sub(1,1) == "w" then
-                btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-            else
-                btn.TextColor3 = Color3.fromRGB(15, 15, 15)
-            end
-        end
-    end
+print("[Chess v11] GUI built")
+-- ============================================================
+-- Move calculation: Bot.analyse or VortexBot
+-- ============================================================
+local function uciToMove(uci)
+    local fromFile = FILES:find(uci:sub(1,1)) - 1
+    local fromRank = tonumber(uci:sub(2,2)) - 1
+    local toFile = FILES:find(uci:sub(3,3)) - 1
+    local toRank = tonumber(uci:sub(4,4)) - 1
+    return {
+        from = idx(fromFile, fromRank),
+        to = idx(toFile, toRank),
+        promo = uci:sub(5,5) or "",
+    }
 end
 
-local function handleSquareClick(i)
-    if selectedSquare == nil then
-        if board[i] ~= "" and board[i]:sub(1,1) == sideToMove then
-            selectedSquare = i
-            highlightMoves = {}
-            for _, m in ipairs(generateLegalMoves(board, sideToMove, castling, enPassant)) do
-                if m.from == selectedSquare then highlightMoves[m.to] = true end
-            end
-            renderBoard()
-        end
-    else
-        if i == selectedSquare then
-            selectedSquare = nil; highlightMoves = {}; renderBoard()
-        else
-            local chosen = nil
-            for _, m in ipairs(generateLegalMoves(board, sideToMove, castling, enPassant)) do
-                if m.from == selectedSquare and m.to == i then chosen = m; break end
-            end
-            if chosen then
-                applyMove(board, chosen, castling, enPassant)
-                sideToMove = sideToMove == "w" and "b" or "w"
-                selectedSquare = nil; highlightMoves = {}
-                renderBoard()
-                -- Only calculate if it's the player's turn
-                if sideToMove == playerSide then
-                    suggestBestMove()
-                else
-                    suggestLabel.Text = "Opponent's turn..."
-                    clearArrow()
-                end
-            else
-                local p = board[i]
-                if p ~= "" and p:sub(1,1) == sideToMove then
-                    selectedSquare = i
-                    highlightMoves = {}
-                    for _, m in ipairs(generateLegalMoves(board, sideToMove, castling, enPassant)) do
-                        if m.from == selectedSquare then highlightMoves[m.to] = true end
-                    end
-                    renderBoard()
-                end
-            end
-        end
+local function moveToUci(m)
+    local ff, fr = fromIdx(m.from)
+    local tf, tr = fromIdx(m.to)
+    local uci = sqName(ff, fr) .. sqName(tf, tr)
+    if m.promo and m.promo ~= "" then
+        uci = uci .. m.promo:lower()
     end
+    return uci
 end
 
-for rank = 0, 7 do
-    for file = 0, 7 do
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, CELL, 0, CELL)
-        btn.Position = UDim2.new(0, file * CELL, 0, (7 - rank) * CELL)
-        btn.Text = ""
-        btn.TextSize = 30
-        btn.Font = Enum.Font.SourceSansBold
-        btn.TextColor3 = Color3.fromRGB(0, 0, 0)
-        btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
-        btn.BorderSizePixel = 0
-        btn.AutoButtonColor = false
-        btn.Active = true
-        btn.ZIndex = 16
-        btn.Parent = boardHolder
-        local i = idx(file, rank)
-        buttons[i] = btn
+local function findBestMove()
+    if state.thinking then return end
+    if not isMyTurn() then
+        suggestLabel.Text = "Not your turn"
+        return
+    end
+    state.thinking = true
+    suggestLabel.Text = "Thinking..."
 
-        btn.Activated:Connect(function()
-            handleSquareClick(i)
+    local session = App and App.session
+    if not session then
+        suggestLabel.Text = "No session"
+        state.thinking = false
+        return
+    end
+
+    local fen = session.fen
+    local moves = session.moves or {}
+    if not fen then
+        suggestLabel.Text = "No FEN"
+        state.thinking = false
+        return
+    end
+
+    local bestUci, score
+
+    if Config.useVortex and VortexBot then
+        local ok, res = pcall(function()
+            return VortexBot.analyse(fen, moves, Config.searchTime, Config.depth)
         end)
+        if ok and res then
+            bestUci = res.uci or res.move or res.best
+            score = res.score or res.eval
+        end
     end
+
+    if not bestUci and Bot then
+        local ok, res = pcall(function()
+            return Bot.analyse(fen, moves, Config.searchTime, Config.depth)
+        end)
+        if ok and res then
+            bestUci = res.uci or res.move or res.best
+            score = res.score or res.eval
+        end
+    end
+
+    if not bestUci then
+        suggestLabel.Text = "No move found"
+        state.thinking = false
+        return
+    end
+
+    state.bestMove = uciToMove(bestUci)
+    state.bestScore = score
+    suggestLabel.Text = string.format("Best: %s (eval %s)", bestUci, tostring(score or "?"))
+
+    if Config.showArrow then
+        drawArrow(state.bestMove.from, state.bestMove.to)
+    end
+
+    if Config.autoPlay then
+        task.wait(0.3)
+        local ok, res = pcall(App.onBoardMove, bestUci)
+        if not ok then
+            warn("[Chess v11] onBoardMove error:", res)
+        end
+    end
+
+    state.thinking = false
 end
 
-function cellCenter(i)
-    local f, r = fromIdx(i)
-    local x = f * CELL + CELL / 2
-    local y = (7 - r) * CELL + CELL / 2
-    return x, y
-end
-
-function clearArrow()
+-- Fallback: local evaluation if Bot is unavailable
+function drawArrow(fromIdxNum, toIdxNum)
     arrowShaft.Visible = false
     arrowHead.Visible = false
-end
-
-function drawArrow(fromIdxNum, toIdxNum)
-    clearArrow()
     local x1, y1 = cellCenter(fromIdxNum)
     local x2, y2 = cellCenter(toIdxNum)
     local dx, dy = x2 - x1, y2 - y1
@@ -780,50 +445,110 @@ function drawArrow(fromIdxNum, toIdxNum)
     arrowHead.Visible = true
 end
 
-function suggestBestMove()
-    if sideToMove ~= playerSide then
-        suggestLabel.Text = "Opponent's turn..."
-        clearArrow()
-        return
-    end
-    if inCheck(board, sideToMove) then
-        if #generateLegalMoves(board, sideToMove, castling, enPassant) == 0 then
-            suggestLabel.Text = "Checkmate! " .. (sideToMove=="w" and "Black wins" or "White wins")
-            clearArrow(); return
-        end
-    end
-    suggestLabel.Text = "Thinking (depth " .. SEARCH_DEPTH .. ")..."
-    task.wait(0.05)
-    local move, val = findBestMove(board, sideToMove, castling, enPassant)
-    if not move then
-        suggestLabel.Text = "No legal moves (stalemate?)"
-        clearArrow(); return
-    end
-    local ff, fr = fromIdx(move.from)
-    local tf, tr = fromIdx(move.to)
-    local promo = move.promo and ("=" .. move.promo:upper()) or ""
-    local prefix = (sideToMove=="w") and "White" or "Black"
-    suggestLabel.Text = string.format("%s: %s -> %s%s (eval %d)", prefix, sqName(ff,fr), sqName(tf,tr), promo, math.floor(val))
-    drawArrow(move.from, move.to)
+function cellCenter(i)
+    local f, r = fromIdx(i)
+    return f * CELL + CELL / 2, (7 - r) * CELL + CELL / 2
 end
 
+print("[Chess v11] Engine ready")
+-- ============================================================
+-- Board cells, handlers, init
+-- ============================================================
+local buttons = {}
+
+local GLYPH = {
+    wp="♙", wn="♘", wb="♗", wr="♖", wq="♕", wk="♔",
+    bp="♟", bn="♞", bb="♝", br="♜", bq="♛", bk="♚",
+}
+
+function renderBoard()
+    for i = 1, 64 do
+        local btn = buttons[i]
+        if btn then
+            local piece = board[i]
+            btn.Text = piece ~= "" and GLYPH[piece] or ""
+            local f, r = fromIdx(i)
+            if (f + r) % 2 == 1 then
+                btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
+            else
+                btn.BackgroundColor3 = Color3.fromRGB(181, 136, 99)
+            end
+            if piece ~= "" and piece:sub(1,1) == "w" then
+                btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            else
+                btn.TextColor3 = Color3.fromRGB(15, 15, 15)
+            end
+        end
+    end
+end
+
+for rank = 0, 7 do
+    for file = 0, 7 do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, CELL, 0, CELL)
+        btn.Position = UDim2.new(0, file * CELL, 0, (7 - rank) * CELL)
+        btn.Text = ""
+        btn.TextSize = 30
+        btn.Font = Enum.Font.SourceSansBold
+        btn.TextColor3 = Color3.fromRGB(0, 0, 0)
+        btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Active = true
+        btn.ZIndex = 16
+        btn.Parent = boardHolder
+        buttons[idx(file, rank)] = btn
+    end
+end
+
+-- Auto-refresh board when session updates
+task.spawn(function()
+    while gui.Parent do
+        if syncBoard() then
+            renderBoard()
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Buttons
 logoBtn.Activated:Connect(function()
     boardFrame.Visible = not boardFrame.Visible
-    if boardFrame.Visible then renderBoard() end
+    if boardFrame.Visible then
+        syncBoard()
+        renderBoard()
+    end
 end)
 
 closeBtn.Activated:Connect(function() boardFrame.Visible = false end)
 
-sideBtn.Activated:Connect(function()
-    playerSide = playerSide == "w" and "b" or "w"
-    sideBtn.Text = (playerSide=="w") and "Side: White" or "Side: Black"
-    selectedSquare = nil; highlightMoves = {}
-    clearArrow(); renderBoard()
-    if sideToMove == playerSide then suggestBestMove() end
+findBtn.Activated:Connect(function()
+    syncBoard()
+    renderBoard()
+    findBestMove()
 end)
 
-clearArrowBtn.Activated:Connect(function() clearArrow() end)
+autoBtn.Activated:Connect(function()
+    Config.autoPlay = not Config.autoPlay
+    autoBtn.Text = Config.autoPlay and "Auto Play: On" or "Auto Play: Off"
+    if Config.autoPlay then
+        task.spawn(function()
+            while Config.autoPlay and gui.Parent do
+                if isMyTurn() then
+                    findBestMove()
+                end
+                task.wait(1.0)
+            end
+        end)
+    end
+end)
 
+sideBtn.Activated:Connect(function()
+    Config.playerSide = (Config.playerSide == "w") and "b" or "w"
+    sideBtn.Text = (Config.playerSide == "w") and "Side: White" or "Side: Black"
+end)
+
+-- Init
+syncBoard()
 renderBoard()
-suggestLabel.Text = "Select a piece, then a target..."
-print("[Chess v10] LOADED! Tap ♞ CHESS button. Player side: " .. playerSide)
+print("[Chess v11] LOADED! Tap ♞ CHESS v11 button.")
