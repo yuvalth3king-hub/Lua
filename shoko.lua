@@ -554,6 +554,22 @@ local function isMyTurn(s)
     return ok and res or false
 end
 
+-- ============================================================
+-- Perform move: onBoardMove + fallback clickSquare
+-- ============================================================
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local function clickSquare(board, idx)
+    local fr = board and board:FindFirstChild("S" .. tostring(idx + 1))
+    if not fr or not fr:IsA("GuiObject") then return false end
+    local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
+    local x, y = ap.X + as.X / 2, ap.Y + as.Y / 2
+    VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+    task.wait(0.08)
+    VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+    return true
+end
+
 local function performMove(move)
     local function mirrorW(i) return (7 - math.floor(i / 8)) * 8 + (i % 8) end
     local fromSq = mirrorW(move.from) + 1
@@ -566,10 +582,28 @@ local function performMove(move)
         elseif p == "b" then promoId = 3
         elseif p == "n" then promoId = 2 end
     end
+
+    -- Try onBoardMove first
     local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
-    if not ok then ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId) end
-    if not ok then warn("[ShokoEngine] performMove error:", res); return false end
-    return res ~= false
+    if not ok then
+        ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId)
+    end
+    if ok and res ~= false then
+        return true
+    end
+
+    -- Fallback: click squares
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    local chessUI = pgui and pgui:FindFirstChild("ChessUI")
+    local root = chessUI and chessUI:FindFirstChild("Root")
+    local board = root and root:FindFirstChild("Board")
+    if board then
+        clickSquare(board, fromSq - 1)
+        task.wait(0.25)
+        clickSquare(board, toSq - 1)
+        return true
+    end
+    return false
 end
 
 -- ============================================================
@@ -658,6 +692,59 @@ autoBtn.Parent = panel
 Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
 
 -- ============================================================
+-- AutoPlay with awaitingPly
+-- ============================================================
+local autoPlay = false
+local lastPly = -1
+local awaitingPly = nil
+local awaitingSince = 0
+
+local function autoPlayTick()
+    if not autoPlay then return end
+    local s = liveSession()
+    if not s or not s.ucis then return end
+    local ply = #s.ucis
+
+    -- Check if we're waiting for a move to be confirmed
+    if awaitingPly then
+        if ply >= awaitingPly then
+            awaitingPly = nil
+        elseif os.clock() - awaitingSince > 6 then
+            -- timeout - resync
+            awaitingPly = nil
+            lastPly = -1
+            return
+        else
+            return -- still waiting
+        end
+    end
+
+    if ply == lastPly then return end
+    if not isMyTurn(s) then return end
+    lastPly = ply
+
+    syncState()
+    local fen = getFen()
+    if not fen then return end
+
+    local myMove, score = getBestMove(fen, s.moves or {}, 3)
+    if not myMove then return end
+
+    local myUci = moveToUci(myMove)
+    myMoveLabel.Text = "My move: " .. myUci
+    clearGameArrows()
+    drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
+
+    local ok = performMove(myMove)
+    if ok then
+        awaitingPly = ply + 1
+        awaitingSince = os.clock()
+    else
+        lastPly = -1 -- retry on next tick
+    end
+end
+
+-- ============================================================
 -- Handlers
 -- ============================================================
 local function findAndDraw()
@@ -678,35 +765,13 @@ end
 
 findBtn.Activated:Connect(findAndDraw)
 
-local autoPlay = false
-local lastPly = -1
-
-local function autoPlayTick()
-    if not autoPlay then return end
-    local s = liveSession()
-    if not s or not s.ucis then return end
-    local ply = #s.ucis
-    if ply == lastPly then return end
-    if not isMyTurn(s) then return end
-    lastPly = ply
-    syncState()
-    local fen = getFen()
-    if not fen then return end
-    local myMove, score = getBestMove(fen, s.moves or {}, 3)
-    if not myMove then return end
-    local myUci = moveToUci(myMove)
-    myMoveLabel.Text = "My move: " .. myUci
-    clearGameArrows()
-    drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
-    performMove(myMove)
-end
-
 autoBtn.Activated:Connect(function()
     autoPlay = not autoPlay
     autoBtn.Text = autoPlay and "Auto: On" or "Auto: Off"
     if not autoPlay then
         clearGameArrows()
         myMoveLabel.Text = "My move: -"
+        awaitingPly = nil
     else
         lastPly = -1
     end
