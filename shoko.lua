@@ -1,7 +1,7 @@
 -- ============================================================
--- Chess Helper v7 | Unicode pieces + fixed arrow + clear board
+-- Chess Helper v8 | Unicode pieces + stronger engine
 -- ============================================================
-print("[Chess v7] START")
+print("[Chess v8] START")
 
 local player = game:GetService("Players").LocalPlayer
 local parentGui = player:WaitForChild("PlayerGui")
@@ -61,7 +61,13 @@ local function setupFromFEN(fen)
     end
 end
 setupFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-print("[Chess v7] State ready")
+
+-- Unicode chess pieces (standard, clear, no font dependency issues)
+local GLYPH = {
+    wp = "♙", wn = "♘", wb = "♗", wr = "♖", wq = "♕", wk = "♔",
+    bp = "♟", bn = "♞", bb = "♝", br = "♜", bq = "♛", bk = "♚",
+}
+print("[Chess v8] State ready")
 function isSquareAttacked(b, f, r, attackerColor)
     for _, d in ipairs({{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}) do
         local tf, tr = f + d[1], r + d[2]
@@ -284,29 +290,151 @@ function applyMove(b, m, castlingTbl, epTbl)
     castlingTbl.bK, castlingTbl.bQ = nc.bK, nc.bQ
     enPassant = nep
 end
-
+print("[Chess v8] Rules ready")
+-- ============================================================
+-- Stronger Engine: Alpha-Beta + Quiescence + Piece-Square Tables
+-- ============================================================
 local VALUES = { p=100, n=320, b=330, r=500, q=900, k=0 }
+
+-- Piece-square tables (from white's perspective, rank 8 at top)
+local PST = {
+    p = {
+        0,0,0,0,0,0,0,0,
+        50,50,50,50,50,50,50,50,
+        10,10,20,30,30,20,10,10,
+        5,5,10,25,25,10,5,5,
+        0,0,0,20,20,0,0,0,
+        5,-5,-10,0,0,-10,-5,5,
+        5,10,10,-20,-20,10,10,5,
+        0,0,0,0,0,0,0,0,
+    },
+    n = {
+        -50,-40,-30,-30,-30,-30,-40,-50,
+        -40,-20,0,0,0,0,-20,-40,
+        -30,0,10,15,15,10,0,-30,
+        -30,5,15,20,20,15,5,-30,
+        -30,0,15,20,20,15,0,-30,
+        -30,5,10,15,15,10,5,-30,
+        -40,-20,0,5,5,0,-20,-40,
+        -50,-40,-30,-30,-30,-30,-40,-50,
+    },
+    b = {
+        -20,-10,-10,-10,-10,-10,-10,-20,
+        -10,0,0,0,0,0,0,-10,
+        -10,0,5,10,10,5,0,-10,
+        -10,5,5,10,10,5,5,-10,
+        -10,0,10,10,10,10,0,-10,
+        -10,10,10,10,10,10,10,-10,
+        -10,5,0,0,0,0,5,-10,
+        -20,-10,-10,-10,-10,-10,-10,-20,
+    },
+    r = {
+        0,0,0,0,0,0,0,0,
+        5,10,10,10,10,10,10,5,
+        -5,0,0,0,0,0,0,-5,
+        -5,0,0,0,0,0,0,-5,
+        -5,0,0,0,0,0,0,-5,
+        -5,0,0,0,0,0,0,-5,
+        -5,0,0,0,0,0,0,-5,
+        0,0,0,5,5,0,0,0,
+    },
+    q = {
+        -20,-10,-10,-5,-5,-10,-10,-20,
+        -10,0,0,0,0,0,0,-10,
+        -10,0,5,5,5,5,0,-10,
+        -5,0,5,5,5,5,0,-5,
+        0,0,5,5,5,5,0,-5,
+        -10,5,5,5,5,5,0,-10,
+        -10,0,5,0,0,0,0,-10,
+        -20,-10,-10,-5,-5,-10,-10,-20,
+    },
+    k = {
+        -30,-40,-40,-50,-50,-40,-40,-30,
+        -30,-40,-40,-50,-50,-40,-40,-30,
+        -30,-40,-40,-50,-50,-40,-40,-30,
+        -30,-40,-40,-50,-50,-40,-40,-30,
+        -20,-30,-30,-40,-40,-30,-30,-20,
+        -10,-20,-20,-20,-20,-20,-20,-10,
+        20,20,0,0,0,0,20,20,
+        20,30,10,0,0,10,30,20,
+    },
+}
+
+local function pstBonus(t, idx0, color)
+    local tbl = PST[t]
+    if not tbl then return 0 end
+    local pos = idx0 + 1
+    if color == "b" then pos = 65 - pos end
+    return tbl[pos] or 0
+end
 
 function evaluate(b)
     local score = 0
     for i = 1, 64 do
         local p = b[i]
         if p ~= "" then
-            local v = VALUES[pieceType(p)] or 0
-            if pieceColor(p) == "w" then score = score + v else score = score - v end
+            local c = pieceColor(p)
+            local t = pieceType(p)
+            local v = VALUES[t] or 0
+            local bonus = pstBonus(t, i - 1, c)
+            if c == "w" then score = score + v + bonus
+            else score = score - v - bonus end
         end
     end
     return score
 end
 
+local function orderMoves(b, moves)
+    table.sort(moves, function(a, c)
+        local va = b[a.to] ~= "" and (VALUES[pieceType(b[a.to])] or 0) or 0
+        local vc = b[c.to] ~= "" and (VALUES[pieceType(b[c.to])] or 0) or 0
+        return va > vc
+    end)
+    return moves
+end
+
+-- Quiescence search: only captures, avoids horizon effect
+local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
+    local standPat = evaluate(b)
+    if maximizing then
+        if standPat >= beta then return beta end
+        if standPat > alpha then alpha = standPat end
+    else
+        if standPat <= alpha then return alpha end
+        if standPat < beta then beta = standPat end
+    end
+    local color = maximizing and "w" or "b"
+    local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
+    local captures = {}
+    for _, m in ipairs(moves) do
+        if b[m.to] ~= "" then table.insert(captures, m) end
+    end
+    orderMoves(b, captures)
+    for _, m in ipairs(captures) do
+        local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
+        local v = quiescence(nb, alpha, beta, not maximizing, nc, nep)
+        if maximizing then
+            if v >= beta then return beta end
+            if v > alpha then alpha = v end
+        else
+            if v <= alpha then return alpha end
+            if v < beta then beta = v end
+        end
+    end
+    return maximizing and alpha or beta
+end
+
 function minimax(b, depth, alpha, beta, maximizing, castlingTbl, epTbl)
-    if depth == 0 then return evaluate(b) end
+    if depth == 0 then
+        return quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
+    end
     local color = maximizing and "w" or "b"
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then
         if inCheck(b, color) then return maximizing and -100000 or 100000 end
         return 0
     end
+    orderMoves(b, moves)
     if maximizing then
         local best = -math.huge
         for _, m in ipairs(moves) do
@@ -330,23 +458,23 @@ function minimax(b, depth, alpha, beta, maximizing, castlingTbl, epTbl)
     end
 end
 
+local SEARCH_DEPTH = 3  -- was 1, now 3 with quiescence
+
 function findBestMove(b, color, castlingTbl, epTbl)
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then return nil end
+    orderMoves(b, moves)
     local bestMove, bestVal = nil, (color=="w") and -math.huge or math.huge
     for _, m in ipairs(moves) do
         local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-        local v = minimax(nb, 1, -math.huge, math.huge, color~="w", nc, nep)
+        local v = minimax(nb, SEARCH_DEPTH - 1, -math.huge, math.huge, color~="w", nc, nep)
         if (color=="w" and v>bestVal) or (color=="b" and v<bestVal) then
             bestVal = v; bestMove = m
         end
     end
     return bestMove, bestVal
 end
-print("[Chess v7] Logic ready")
--- ============================================================
--- GUI
--- ============================================================
+print("[Chess v8] Engine ready (depth=" .. SEARCH_DEPTH .. " + quiescence)")
 local gui = Instance.new("ScreenGui")
 gui.Name = "DeltaChessHelper"
 gui.ResetOnSpawn = false
@@ -358,9 +486,7 @@ gui.Parent = parentGui
 local CELL = 44
 local BOARD_SIZE = CELL * 8
 
--- Logo button
 local logoBtn = Instance.new("TextButton")
-logoBtn.Name = "LogoBtn"
 logoBtn.Size = UDim2.new(0, 110, 0, 50)
 logoBtn.Position = UDim2.new(0, 20, 0, 80)
 logoBtn.Text = "♞ CHESS"
@@ -376,9 +502,7 @@ Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(0, 10)
 local ls = Instance.new("UIStroke")
 ls.Color = Color3.fromRGB(120, 180, 255); ls.Thickness = 3; ls.Parent = logoBtn
 
--- Board frame
 local boardFrame = Instance.new("Frame")
-boardFrame.Name = "BoardFrame"
 boardFrame.Size = UDim2.new(0, BOARD_SIZE + 40, 0, BOARD_SIZE + 120)
 boardFrame.Position = UDim2.new(0.5, -(BOARD_SIZE+40)/2, 0.5, -(BOARD_SIZE+120)/2)
 boardFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
@@ -394,7 +518,7 @@ fs.Color = Color3.fromRGB(80, 80, 100); fs.Thickness = 1.5; fs.Parent = boardFra
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -90, 0, 30)
 title.Position = UDim2.new(0, 12, 0, 6)
-title.Text = "Chess Helper"
+title.Text = "Chess Helper v8"
 title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
@@ -415,7 +539,6 @@ closeBtn.ZIndex = 20
 closeBtn.Parent = boardFrame
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
--- Board holder (cell buttons live here)
 local boardHolder = Instance.new("Frame")
 boardHolder.Size = UDim2.new(0, BOARD_SIZE, 0, BOARD_SIZE)
 boardHolder.Position = UDim2.new(0, 20, 0, 44)
@@ -426,7 +549,6 @@ boardHolder.Active = false
 boardHolder.ZIndex = 15
 boardHolder.Parent = boardFrame
 
--- Arrow drawn INSIDE boardHolder so coords match
 local arrowShaft = Instance.new("Frame")
 arrowShaft.BackgroundColor3 = Color3.fromRGB(255, 220, 0)
 arrowShaft.BorderSizePixel = 0
@@ -443,7 +565,6 @@ arrowHead.ZIndex = 51
 arrowHead.AnchorPoint = Vector2.new(0.5, 0.5)
 arrowHead.Parent = boardHolder
 
--- Suggestion label
 local suggestLabel = Instance.new("TextLabel")
 suggestLabel.Size = UDim2.new(1, -40, 0, 34)
 suggestLabel.Position = UDim2.new(0, 20, 1, -76)
@@ -455,7 +576,6 @@ suggestLabel.Text = "Select a piece, then a target..."
 suggestLabel.Parent = boardFrame
 Instance.new("UICorner", suggestLabel).CornerRadius = UDim.new(0, 8)
 
--- Side / Clear buttons
 local sideBtn = Instance.new("TextButton")
 sideBtn.Size = UDim2.new(0, 120, 0, 30)
 sideBtn.Position = UDim2.new(0, 20, 1, -36)
@@ -481,16 +601,7 @@ clearArrowBtn.BorderSizePixel = 0
 clearArrowBtn.Active = true
 clearArrowBtn.Parent = boardFrame
 Instance.new("UICorner", clearArrowBtn).CornerRadius = UDim.new(0, 6)
-
-print("[Chess v7] GUI built")
--- ============================================================
--- Pieces (Unicode) + Board cells
--- ============================================================
-local GLYPH = {
-    wp = "♙", wn = "♘", wb = "♗", wr = "♖", wq = "♕", wk = "♔",
-    bp = "♟", bn = "♞", bb = "♝", br = "♜", bq = "♛", bk = "♚",
-}
-
+print("[Chess v8] GUI built")
 local buttons = {}
 local selectedSquare = nil
 local highlightMoves = {}
@@ -584,10 +695,7 @@ for rank = 0, 7 do
         end)
     end
 end
-print("[Chess v7] Board buttons ready")
--- ============================================================
--- Arrow + suggest + handlers
--- ============================================================
+
 function cellCenter(i)
     local f, r = fromIdx(i)
     local x = f * CELL + CELL / 2
@@ -607,7 +715,6 @@ function drawArrow(fromIdxNum, toIdxNum)
     local dx, dy = x2 - x1, y2 - y1
     local len = math.sqrt(dx*dx + dy*dy)
     if len < 1 then return end
-
     local startPad = CELL * 0.30
     local endPad = CELL * 0.35
     local sx = x1 + dx/len * startPad
@@ -616,12 +723,10 @@ function drawArrow(fromIdxNum, toIdxNum)
     local ey = y2 - dy/len * endPad
     local shaftLen = math.sqrt((ex-sx)^2 + (ey-sy)^2)
     local angle = math.deg(math.atan2(dy, dx))
-
     arrowShaft.Size = UDim2.new(0, shaftLen, 0, 10)
     arrowShaft.Position = UDim2.new(0, (sx+ex)/2, 0, (sy+ey)/2)
     arrowShaft.Rotation = angle
     arrowShaft.Visible = true
-
     arrowHead.Size = UDim2.new(0, 18, 0, 18)
     arrowHead.Position = UDim2.new(0, ex, 0, ey)
     arrowHead.Rotation = angle + 45
@@ -635,7 +740,7 @@ function suggestBestMove()
             clearArrow(); return
         end
     end
-    suggestLabel.Text = "Thinking..."
+    suggestLabel.Text = "Thinking (depth " .. SEARCH_DEPTH .. ")..."
     task.wait(0.05)
     local move, val = findBestMove(board, sideToMove, castling, enPassant)
     if not move then
@@ -646,12 +751,11 @@ function suggestBestMove()
     local tf, tr = fromIdx(move.to)
     local promo = move.promo and ("=" .. move.promo:upper()) or ""
     local prefix = (sideToMove=="w") and "White" or "Black"
-    suggestLabel.Text = string.format("%s: %s -> %s%s", prefix, sqName(ff,fr), sqName(tf,tr), promo)
+    suggestLabel.Text = string.format("%s: %s -> %s%s (eval %d)", prefix, sqName(ff,fr), sqName(tf,tr), promo, math.floor(val))
     drawArrow(move.from, move.to)
 end
 
 logoBtn.Activated:Connect(function()
-    print("[Chess v7] Logo activated!")
     boardFrame.Visible = not boardFrame.Visible
     if boardFrame.Visible then renderBoard() end
 end)
@@ -669,4 +773,4 @@ clearArrowBtn.Activated:Connect(function() clearArrow() end)
 
 renderBoard()
 suggestLabel.Text = "Select a piece, then a target..."
-print("[Chess v7] LOADED! Tap the CHESS button.")
+print("[Chess v8] LOADED! Tap ♞ CHESS button.")
