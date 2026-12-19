@@ -1,7 +1,7 @@
 -- ============================================================
--- RoChess Helper v20 | FEN-driven engine + game's setArrow
+-- ShokoEngine | FEN-driven engine + game's setArrow
 -- ============================================================
-print("[RoChess v20] START")
+print("[ShokoEngine] START")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,13 +14,13 @@ local function safeRequire(parent, name)
         return require(m)
     end)
     if ok then return mod end
-    warn("[RoChess v20] Failed to require " .. name)
+    warn("[ShokoEngine] Failed to require " .. name)
     return nil
 end
 
 local Chess = ReplicatedStorage:FindFirstChild("Chess")
 if not Chess then
-    warn("[RoChess v20] Chess module not found.")
+    warn("[ShokoEngine] Chess module not found.")
     return
 end
 
@@ -31,7 +31,7 @@ local VortexBot = safeRequire(Chess, "VortexBot")
 local Client = ReplicatedStorage:FindFirstChild("ChessClient")
 local App = Client and safeRequire(Client, "App")
 if not App then
-    warn("[RoChess v20] ChessClient.App not found.")
+    warn("[ShokoEngine] ChessClient.App not found.")
     return
 end
 
@@ -156,7 +156,7 @@ local function getFen()
     return nil
 end
 
-print("[RoChess v20] Part 1 ready")
+print("[ShokoEngine] Part 1 ready")
 -- ============================================================
 -- Engine: Bot.analyse (game's own) + negamax fallback
 -- ============================================================
@@ -439,9 +439,6 @@ local function search(st, depth, alpha, beta)
     return best
 end
 
--- ============================================================
--- getBestMove: Bot.analyse(fen,...) + fallback negamax
--- ============================================================
 local function uciToMove(uci)
     local function parse(alg)
         local f = string.byte(alg, 1) - 96
@@ -480,7 +477,6 @@ local function getBestMove(fen, movesTable, depth)
         if move then return move, score end
     end
 
-    -- fallback: local negamax
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     local moves = legalMoves(st)
@@ -495,11 +491,11 @@ local function getBestMove(fen, movesTable, depth)
     return best, bestScore
 end
 
-print("[RoChess v20] Part 2 ready")
+print("[ShokoEngine] Part 2 ready")
 -- ============================================================
 -- Arrow drawing (game's setArrow) + AutoPlay + GUI
 -- ============================================================
-local ARROW_KEYS = { myBest = "rochess_my_best", oppPred = "rochess_opp_pred" }
+local ARROW_KEYS = { myBest = "shokoengine_my_best", oppPred = "shokoengine_opp_pred" }
 
 local function algToIndex64(alg)
     if Engine and type(Engine.algToIndex64) == "function" then
@@ -538,7 +534,7 @@ local function drawGameArrow(uci, color, key)
     if not fromIdx or not toIdx then return end
     if not (App and App.board and type(App.board.setArrow) == "function") then return end
     local ok, err = pcall(App.board.setArrow, App.board, key, fromIdx, toIdx, color, 0.5)
-    if not ok then warn("[RoChess v20] setArrow error:", err) end
+    if not ok then warn("[ShokoEngine] setArrow error:", err) end
 end
 
 local function liveSession()
@@ -572,7 +568,7 @@ local function performMove(move)
     end
     local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
     if not ok then ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId) end
-    if not ok then warn("[RoChess v20] performMove error:", res); return false end
+    if not ok then warn("[ShokoEngine] performMove error:", res); return false end
     return res ~= false
 end
 
@@ -581,12 +577,12 @@ end
 -- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
-    local old = parentGui:FindFirstChild("RoChessHelperV20")
+    local old = parentGui:FindFirstChild("ShokoEngineHelper")
     if old then old:Destroy() end
 end)
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "RoChessHelperV20"
+gui.Name = "ShokoEngineHelper"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
@@ -605,7 +601,7 @@ Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -20, 0, 20)
 status.Position = UDim2.new(0, 10, 0, 6)
-status.Text = "RoChess v20"
+status.Text = "ShokoEngine"
 status.TextColor3 = Color3.fromRGB(200, 200, 200)
 status.BackgroundTransparency = 1
 status.Font = Enum.Font.Gotham
@@ -723,4 +719,4 @@ task.spawn(function()
     end
 end)
 
-print("[RoChess v20] LOADED! Panel top-left.")
+print("[ShokoEngine] LOADED! Panel top-left.")
