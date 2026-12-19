@@ -1,13 +1,23 @@
 -- ============================================================
--- Chess Helper v2 | Delta Executor compatible
--- ASCII pieces + visual arrow + fast search
+-- Chess Helper v3 | Delta Executor compatible
+-- ASCII pieces + global functions + visual arrow
 -- ============================================================
 
-local CoreGui = game:GetService("CoreGui")
-local parentGui = CoreGui
-pcall(function() local _ = CoreGui:GetChildren() end)
-if not parentGui then
-    parentGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+print("[Chess] START")
+
+local player = game:GetService("Players").LocalPlayer
+local parentGui
+do
+    local ok = pcall(function()
+        local test = Instance.new("ScreenGui")
+        test.Parent = game:GetService("CoreGui")
+        test:Destroy()
+    end)
+    if ok then
+        parentGui = game:GetService("CoreGui")
+    else
+        parentGui = player:WaitForChild("PlayerGui")
+    end
 end
 pcall(function()
     local old = parentGui:FindFirstChild("DeltaChessHelper")
@@ -15,114 +25,7 @@ pcall(function()
 end)
 
 -- ============================================================
--- 1. GUI
--- ============================================================
-local gui = Instance.new("ScreenGui")
-gui.Name = "DeltaChessHelper"
-gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-gui.Parent = parentGui
-
-local CELL = 40
-local BOARD_SIZE = CELL * 8
-
-local logoBtn = Instance.new("TextButton")
-logoBtn.Size = UDim2.new(0, 50, 0, 50)
-logoBtn.Position = UDim2.new(1, -64, 0, 80)
-logoBtn.Text = "N"
-logoBtn.TextSize = 30
-logoBtn.Font = Enum.Font.GothamBold
-logoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-logoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
-logoBtn.BorderSizePixel = 0
-logoBtn.Active = true
-logoBtn.Draggable = true
-logoBtn.Parent = gui
-local lc = Instance.new("UICorner")
-lc.CornerRadius = UDim.new(1, 0)
-lc.Parent = logoBtn
-local ls = Instance.new("UIStroke")
-ls.Color = Color3.fromRGB(120, 180, 255)
-ls.Thickness = 2
-ls.Parent = logoBtn
-
-local boardFrame = Instance.new("Frame")
-boardFrame.Size = UDim2.new(0, 360, 0, 440)
-boardFrame.Position = UDim2.new(0.5, -180, 0.5, -220)
-boardFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-boardFrame.BorderSizePixel = 0
-boardFrame.Visible = false
-boardFrame.Active = true
-boardFrame.Draggable = true
-boardFrame.Parent = gui
-local fc = Instance.new("UICorner")
-fc.CornerRadius = UDim.new(0, 12)
-fc.Parent = boardFrame
-local fs = Instance.new("UIStroke")
-fs.Color = Color3.fromRGB(80, 80, 100)
-fs.Thickness = 1.5
-fs.Parent = boardFrame
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -90, 0, 30)
-title.Position = UDim2.new(0, 12, 0, 6)
-title.Text = "Chess Helper"
-title.TextColor3 = Color3.fromRGB(255, 255, 255)
-title.BackgroundTransparency = 1
-title.Font = Enum.Font.GothamBold
-title.TextSize = 18
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = boardFrame
-
-local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 28, 0, 28)
-closeBtn.Position = UDim2.new(1, -36, 0, 6)
-closeBtn.Text = "X"
-closeBtn.TextSize = 14
-closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-closeBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
-closeBtn.BorderSizePixel = 0
-closeBtn.Active = true
-closeBtn.Parent = boardFrame
-Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
-
--- ============================================================
--- 2. Board holder + arrow overlay
--- ============================================================
-local boardHolder = Instance.new("Frame")
-boardHolder.Size = UDim2.new(0, BOARD_SIZE, 0, BOARD_SIZE)
-boardHolder.Position = UDim2.new(0, 20, 0, 44)
-boardHolder.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-boardHolder.BorderSizePixel = 0
-boardHolder.Active = false
-boardHolder.ClipsDescendants = false
-boardHolder.Parent = boardFrame
-
-local arrowLayer = Instance.new("Frame")
-arrowLayer.Size = UDim2.new(1, 0, 1, 0)
-arrowLayer.BackgroundTransparency = 1
-arrowLayer.ZIndex = 50
-arrowLayer.Active = false
-arrowLayer.Parent = boardHolder
-
-local arrowShaft = Instance.new("Frame")
-arrowShaft.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
-arrowShaft.BorderSizePixel = 0
-arrowShaft.Visible = false
-arrowShaft.ZIndex = 50
-arrowShaft.AnchorPoint = Vector2.new(0.5, 0.5)
-arrowShaft.Parent = arrowLayer
-
-local arrowHead = Instance.new("Frame")
-arrowHead.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
-arrowHead.BorderSizePixel = 0
-arrowHead.Visible = false
-arrowHead.ZIndex = 51
-arrowHead.AnchorPoint = Vector2.new(0.5, 0.5)
-arrowHead.Parent = arrowLayer
--- ============================================================
--- 3. Board state
+-- State
 -- ============================================================
 local board = {}
 for i = 1, 64 do board[i] = "" end
@@ -133,11 +36,16 @@ local enPassant = nil
 local halfmove = 0
 local fullmove = 1
 
+local FILES = "abcdefgh"
+
 local function idx(f, r) return r * 8 + f + 1 end
 local function fromIdx(i) return (i - 1) % 8, math.floor((i - 1) / 8) end
 local function inBounds(f, r) return f >= 0 and f <= 7 and r >= 0 and r <= 7 end
-local FILES = "abcdefgh"
 local function sqName(f, r) return FILES:sub(f+1, f+1) .. tostring(r + 1) end
+local function pieceColor(p) return p:sub(1,1) end
+local function pieceType(p) return p:sub(2,2) end
+local function cloneBoard(b) local c = {}; for i = 1, 64 do c[i] = b[i] end; return c end
+local function cloneCastling(c) return { wK = c.wK, wQ = c.wQ, bK = c.bK, bQ = c.bQ } end
 
 local function setupFromFEN(fen)
     for i = 1, 64 do board[i] = "" end
@@ -151,7 +59,8 @@ local function setupFromFEN(fen)
         local f = 0
         for ch in rowStr:gmatch(".") do
             local n = tonumber(ch)
-            if n then f = f + n
+            if n then
+                f = f + n
             else
                 local color = ch:match("[A-Z]") and "w" or "b"
                 board[idx(f, r)] = color .. ch:lower()
@@ -169,213 +78,21 @@ local function setupFromFEN(fen)
     end
     enPassant = nil
     if parts[4] and parts[4] ~= "-" then
-        local f = FILES:find(parts[4]:sub(1,1)) - 1
-        local r = tonumber(parts[4]:sub(2,2)) - 1
-        if f and r then enPassant = { file = f, rank = r } end
+        local f = FILES:find(parts[4]:sub(1,1))
+        local r = tonumber(parts[4]:sub(2,2))
+        if f and r then enPassant = { file = f - 1, rank = r - 1 } end
     end
+    halfmove = tonumber(parts[5] or "0") or 0
+    fullmove = tonumber(parts[6] or "1") or 1
 end
 setupFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
 
+print("[Chess] State ready")
 -- ============================================================
--- 4. ASCII pieces
+-- Chess logic (global functions so click handlers can reach them)
 -- ============================================================
-local GLYPH = {
-    wp = "P", wn = "N", wb = "B", wr = "R", wq = "Q", wk = "K",
-    bp = "p", bn = "n", bb = "b", br = "r", bq = "q", bk = "k",
-}
 
-local buttons = {}
-local selectedSquare = nil
-local highlightMoves = {}
-local currentArrow = nil
-
-local function renderBoard()
-    for i = 1, 64 do
-        local btn = buttons[i]
-        local piece = board[i]
-        btn.Text = piece ~= "" and GLYPH[piece] or ""
-        if selectedSquare == i then
-            btn.BackgroundColor3 = Color3.fromRGB(120, 180, 255)
-        elseif highlightMoves[i] then
-            btn.BackgroundColor3 = Color3.fromRGB(150, 220, 150)
-        else
-            local f, r = fromIdx(i)
-            local isLight = (f + r) % 2 == 1
-            if isLight then btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
-            else btn.BackgroundColor3 = Color3.fromRGB(181, 136, 99) end
-        end
-        if piece ~= "" and piece:sub(1,1) == "w" then
-            btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-        else
-            btn.TextColor3 = Color3.fromRGB(0, 0, 0)
-        end
-    end
-end
-
-for rank = 0, 7 do
-    for file = 0, 7 do
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, CELL, 0, CELL)
-        btn.Position = UDim2.new(0, file * CELL, 0, (7 - rank) * CELL)
-        btn.Text = ""
-        btn.TextSize = 26
-        btn.Font = Enum.Font.GothamBold
-        btn.TextColor3 = Color3.fromRGB(0, 0, 0)
-        btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
-        btn.BorderSizePixel = 0
-        btn.AutoButtonColor = false
-        btn.Active = true
-        btn.ZIndex = 1
-        btn.Parent = boardHolder
-        buttons[idx(file, rank)] = btn
-
-        local tstroke = Instance.new("UIStroke")
-        tstroke.Color = Color3.fromRGB(0, 0, 0)
-        tstroke.Thickness = 1
-        tstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.TextColorContext
-        tstroke.Parent = btn
-
-        btn.MouseButton1Click:Connect(function()
-            if selectedSquare == nil then
-                if board[idx(file, rank)] ~= "" then
-                    selectedSquare = idx(file, rank)
-                    highlightMoves = {}
-                    local moves = generateLegalMoves(board, sideToMove, castling, enPassant)
-                    for _, m in ipairs(moves) do
-                        if m.from == selectedSquare then highlightMoves[m.to] = true end
-                    end
-                    renderBoard()
-                end
-            else
-                if idx(file, rank) == selectedSquare then
-                    selectedSquare = nil; highlightMoves = {}; renderBoard()
-                else
-                    local moves = generateLegalMoves(board, sideToMove, castling, enPassant)
-                    local chosen = nil
-                    for _, m in ipairs(moves) do
-                        if m.from == selectedSquare and m.to == idx(file, rank) then
-                            chosen = m; break
-                        end
-                    end
-                    if chosen then
-                        applyMove(board, chosen, castling, enPassant)
-                        sideToMove = sideToMove == "w" and "b" or "w"
-                        if sideToMove == "w" then fullmove = fullmove + 1 end
-                        selectedSquare = nil; highlightMoves = {}
-                        renderBoard()
-                        suggestBestMove()
-                    else
-                        local p = board[idx(file, rank)]
-                        if p ~= "" and p:sub(1,1) == sideToMove then
-                            selectedSquare = idx(file, rank)
-                            highlightMoves = {}
-                            local mv = generateLegalMoves(board, sideToMove, castling, enPassant)
-                            for _, m in ipairs(mv) do
-                                if m.from == selectedSquare then highlightMoves[m.to] = true end
-                            end
-                            renderBoard()
-                        end
-                    end
-                end
-            end
-        end)
-    end
-end
-
--- ============================================================
--- 5. Arrow drawing
--- ============================================================
-local function cellCenter(i)
-    local f, r = fromIdx(i)
-    local x = f * CELL + CELL / 2
-    local y = (7 - r) * CELL + CELL / 2
-    return x, y
-end
-
-local function clearArrow()
-    arrowShaft.Visible = false
-    arrowHead.Visible = false
-    currentArrow = nil
-end
-
-local function drawArrow(fromIdxNum, toIdxNum)
-    clearArrow()
-    local x1, y1 = cellCenter(fromIdxNum)
-    local x2, y2 = cellCenter(toIdxNum)
-    local dx, dy = x2 - x1, y2 - y1
-    local len = math.sqrt(dx*dx + dy*dy)
-    if len < 1 then return end
-
-    local startPad = CELL * 0.35
-    local endPad = CELL * 0.45
-    local sx = x1 + dx / len * startPad
-    local sy = y1 + dy / len * startPad
-    local ex = x2 - dx / len * endPad
-    local ey = y2 - dy / len * endPad
-    local shaftLen = math.sqrt((ex-sx)^2 + (ey-sy)^2)
-    local angle = math.deg(math.atan2(dy, dx))
-
-    arrowShaft.Size = UDim2.new(0, shaftLen, 0, 6)
-    arrowShaft.Position = UDim2.new(0, (sx + ex) / 2, 0, (sy + ey) / 2)
-    arrowShaft.Rotation = angle
-    arrowShaft.Visible = true
-
-    arrowHead.Size = UDim2.new(0, 14, 0, 14)
-    arrowHead.Position = UDim2.new(0, x2 - dx / len * endPad, 0, y2 - dy / len * endPad)
-    arrowHead.Rotation = angle + 45
-    arrowHead.Visible = true
-
-    currentArrow = { from = fromIdxNum, to = toIdxNum }
-end
-
--- ============================================================
--- 6. Suggestion box + buttons
--- ============================================================
-local suggestLabel = Instance.new("TextLabel")
-suggestLabel.Size = UDim2.new(1, -40, 0, 34)
-suggestLabel.Position = UDim2.new(0, 20, 1, -42)
-suggestLabel.BackgroundColor3 = Color3.fromRGB(50, 50, 62)
-suggestLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-suggestLabel.Font = Enum.Font.GothamBold
-suggestLabel.TextSize = 14
-suggestLabel.Text = "Select a piece, then a target..."
-suggestLabel.Parent = boardFrame
-Instance.new("UICorner", suggestLabel).CornerRadius = UDim.new(0, 8)
-
-local sideBtn = Instance.new("TextButton")
-sideBtn.Size = UDim2.new(0, 120, 0, 24)
-sideBtn.Position = UDim2.new(0, 20, 0, 374)
-sideBtn.Text = "Side: White"
-sideBtn.TextSize = 12
-sideBtn.Font = Enum.Font.GothamBold
-sideBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-sideBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
-sideBtn.BorderSizePixel = 0
-sideBtn.Active = true
-sideBtn.Parent = boardFrame
-Instance.new("UICorner", sideBtn).CornerRadius = UDim.new(0, 6)
-
-local clearArrowBtn = Instance.new("TextButton")
-clearArrowBtn.Size = UDim2.new(0, 90, 0, 24)
-clearArrowBtn.Position = UDim2.new(1, -110, 0, 374)
-clearArrowBtn.Text = "Clear arrow"
-clearArrowBtn.TextSize = 12
-clearArrowBtn.Font = Enum.Font.GothamBold
-clearArrowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-clearArrowBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
-clearArrowBtn.BorderSizePixel = 0
-clearArrowBtn.Active = true
-clearArrowBtn.Parent = boardFrame
-Instance.new("UICorner", clearArrowBtn).CornerRadius = UDim.new(0, 6)
--- ============================================================
--- 7. Chess rules
--- ============================================================
-local function pieceColor(p) return p:sub(1,1) end
-local function pieceType(p) return p:sub(2,2) end
-local function cloneBoard(b) local c = {}; for i = 1, 64 do c[i] = b[i] end; return c end
-local function cloneCastling(c) return { wK = c.wK, wQ = c.wQ, bK = c.bK, bQ = c.bQ } end
-
-local function isSquareAttacked(b, f, r, attackerColor)
+function isSquareAttacked(b, f, r, attackerColor)
     for _, d in ipairs({{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}) do
         local tf, tr = f + d[1], r + d[2]
         if inBounds(tf, tr) then
@@ -427,7 +144,7 @@ local function isSquareAttacked(b, f, r, attackerColor)
     return false
 end
 
-local function findKing(b, color)
+function findKing(b, color)
     for i = 1, 64 do
         local p = b[i]
         if p ~= "" and p:sub(1,1) == color and p:sub(2,2) == "k" then
@@ -437,13 +154,13 @@ local function findKing(b, color)
     return nil, nil
 end
 
-local function inCheck(b, color)
+function inCheck(b, color)
     local f, r = findKing(b, color)
     if not f then return false end
     return isSquareAttacked(b, f, r, (color == "w") and "b" or "w")
 end
 
-local function generatePseudoMoves(b, color, castlingTbl, epTbl)
+function generatePseudoMoves(b, color, castlingTbl, epTbl)
     local moves = {}
     for i = 1, 64 do
         local p = b[i]
@@ -536,7 +253,7 @@ local function generatePseudoMoves(b, color, castlingTbl, epTbl)
     return moves
 end
 
-local function makeMove(b, m, castlingTbl, epTbl)
+function makeMove(b, m, castlingTbl, epTbl)
     local nb = cloneBoard(b)
     local nc = cloneCastling(castlingTbl)
     local nep = nil
@@ -584,7 +301,7 @@ local function makeMove(b, m, castlingTbl, epTbl)
     return nb, nc, nep
 end
 
-local function generateLegalMoves(b, color, castlingTbl, epTbl)
+function generateLegalMoves(b, color, castlingTbl, epTbl)
     local pseudo = generatePseudoMoves(b, color, castlingTbl, epTbl)
     local legal = {}
     for _, m in ipairs(pseudo) do
@@ -594,19 +311,20 @@ local function generateLegalMoves(b, color, castlingTbl, epTbl)
     return legal
 end
 
-local function applyMove(b, m, castlingTbl, epTbl)
+function applyMove(b, m, castlingTbl, epTbl)
     local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
     for i = 1, 64 do b[i] = nb[i] end
     castlingTbl.wK, castlingTbl.wQ = nc.wK, nc.wQ
     castlingTbl.bK, castlingTbl.bQ = nc.bK, nc.bQ
     enPassant = nep
 end
+
 -- ============================================================
--- 8. Evaluation + Minimax (fast, depth 2)
+-- Evaluation + Minimax
 -- ============================================================
 local VALUES = { p = 100, n = 320, b = 330, r = 500, q = 900, k = 0 }
 
-local function evaluate(b)
+function evaluate(b)
     local score = 0
     for i = 1, 64 do
         local p = b[i]
@@ -627,14 +345,12 @@ local function orderMoves(b, moves)
     return moves
 end
 
-local function minimax(b, depth, alpha, beta, maximizing, castlingTbl, epTbl)
+function minimax(b, depth, alpha, beta, maximizing, castlingTbl, epTbl)
     if depth == 0 then return evaluate(b) end
     local color = maximizing and "w" or "b"
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then
-        if inCheck(b, color) then
-            return maximizing and -100000 or 100000
-        end
+        if inCheck(b, color) then return maximizing and -100000 or 100000 end
         return 0
     end
     orderMoves(b, moves)
@@ -663,7 +379,7 @@ end
 
 local SEARCH_DEPTH = 2
 
-local function findBestMove(b, color, castlingTbl, epTbl)
+function findBestMove(b, color, castlingTbl, epTbl)
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then return nil end
     orderMoves(b, moves)
@@ -677,8 +393,307 @@ local function findBestMove(b, color, castlingTbl, epTbl)
     end
     return bestMove, bestVal
 end
+
+print("[Chess] Logic ready")
 -- ============================================================
--- 9. Best move + arrow
+-- GUI
+-- ============================================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "DeltaChessHelper"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = parentGui
+
+local CELL = 40
+local BOARD_SIZE = CELL * 8
+
+local logoBtn = Instance.new("TextButton")
+logoBtn.Name = "LogoBtn"
+logoBtn.Size = UDim2.new(0, 50, 0, 50)
+logoBtn.Position = UDim2.new(0, 20, 0, 80)
+logoBtn.Text = "N"
+logoBtn.TextSize = 28
+logoBtn.Font = Enum.Font.GothamBold
+logoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+logoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+logoBtn.BorderSizePixel = 0
+logoBtn.Active = true
+logoBtn.AutoButtonColor = true
+logoBtn.Parent = gui
+Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
+local ls = Instance.new("UIStroke")
+ls.Color = Color3.fromRGB(120, 180, 255)
+ls.Thickness = 2
+ls.Parent = logoBtn
+
+local boardFrame = Instance.new("Frame")
+boardFrame.Name = "BoardFrame"
+boardFrame.Size = UDim2.new(0, 360, 0, 440)
+boardFrame.Position = UDim2.new(0.5, -180, 0.5, -220)
+boardFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+boardFrame.BorderSizePixel = 0
+boardFrame.Visible = false
+boardFrame.Active = true
+boardFrame.Draggable = true
+boardFrame.Parent = gui
+Instance.new("UICorner", boardFrame).CornerRadius = UDim.new(0, 12)
+local fs = Instance.new("UIStroke")
+fs.Color = Color3.fromRGB(80, 80, 100)
+fs.Thickness = 1.5
+fs.Parent = boardFrame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -90, 0, 30)
+title.Position = UDim2.new(0, 12, 0, 6)
+title.Text = "Chess Helper"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = boardFrame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 28, 0, 28)
+closeBtn.Position = UDim2.new(1, -36, 0, 6)
+closeBtn.Text = "X"
+closeBtn.TextSize = 14
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+closeBtn.BorderSizePixel = 0
+closeBtn.Active = true
+closeBtn.Parent = boardFrame
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+-- Board holder
+local boardHolder = Instance.new("Frame")
+boardHolder.Size = UDim2.new(0, BOARD_SIZE, 0, BOARD_SIZE)
+boardHolder.Position = UDim2.new(0, 20, 0, 44)
+boardHolder.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+boardHolder.BorderSizePixel = 0
+boardHolder.Active = false
+boardHolder.ClipsDescendants = false
+boardHolder.Parent = boardFrame
+
+-- Arrow overlay
+local arrowLayer = Instance.new("Frame")
+arrowLayer.Size = UDim2.new(1, 0, 1, 0)
+arrowLayer.BackgroundTransparency = 1
+arrowLayer.ZIndex = 50
+arrowLayer.Active = false
+arrowLayer.Parent = boardHolder
+
+local arrowShaft = Instance.new("Frame")
+arrowShaft.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+arrowShaft.BorderSizePixel = 0
+arrowShaft.Visible = false
+arrowShaft.ZIndex = 50
+arrowShaft.AnchorPoint = Vector2.new(0.5, 0.5)
+arrowShaft.Parent = arrowLayer
+
+local arrowHead = Instance.new("Frame")
+arrowHead.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+arrowHead.BorderSizePixel = 0
+arrowHead.Visible = false
+arrowHead.ZIndex = 51
+arrowHead.AnchorPoint = Vector2.new(0.5, 0.5)
+arrowHead.Parent = arrowLayer
+
+local suggestLabel = Instance.new("TextLabel")
+suggestLabel.Size = UDim2.new(1, -40, 0, 34)
+suggestLabel.Position = UDim2.new(0, 20, 1, -42)
+suggestLabel.BackgroundColor3 = Color3.fromRGB(50, 50, 62)
+suggestLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+suggestLabel.Font = Enum.Font.GothamBold
+suggestLabel.TextSize = 14
+suggestLabel.Text = "Select a piece, then a target..."
+suggestLabel.Parent = boardFrame
+Instance.new("UICorner", suggestLabel).CornerRadius = UDim.new(0, 8)
+
+local sideBtn = Instance.new("TextButton")
+sideBtn.Size = UDim2.new(0, 120, 0, 24)
+sideBtn.Position = UDim2.new(0, 20, 0, 374)
+sideBtn.Text = "Side: White"
+sideBtn.TextSize = 12
+sideBtn.Font = Enum.Font.GothamBold
+sideBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+sideBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
+sideBtn.BorderSizePixel = 0
+sideBtn.Active = true
+sideBtn.Parent = boardFrame
+Instance.new("UICorner", sideBtn).CornerRadius = UDim.new(0, 6)
+
+local clearArrowBtn = Instance.new("TextButton")
+clearArrowBtn.Size = UDim2.new(0, 90, 0, 24)
+clearArrowBtn.Position = UDim2.new(1, -110, 0, 374)
+clearArrowBtn.Text = "Clear arrow"
+clearArrowBtn.TextSize = 12
+clearArrowBtn.Font = Enum.Font.GothamBold
+clearArrowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+clearArrowBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
+clearArrowBtn.BorderSizePixel = 0
+clearArrowBtn.Active = true
+clearArrowBtn.Parent = boardFrame
+Instance.new("UICorner", clearArrowBtn).CornerRadius = UDim.new(0, 6)
+
+print("[Chess] GUI built")
+-- ============================================================
+-- Pieces (ASCII)
+-- ============================================================
+local GLYPH = {
+    wp = "P", wn = "N", wb = "B", wr = "R", wq = "Q", wk = "K",
+    bp = "p", bn = "n", bb = "b", br = "r", bq = "q", bk = "k",
+}
+
+local buttons = {}
+local selectedSquare = nil
+local highlightMoves = {}
+
+function renderBoard()
+    for i = 1, 64 do
+        local btn = buttons[i]
+        if btn then
+            local piece = board[i]
+            btn.Text = piece ~= "" and GLYPH[piece] or ""
+            if selectedSquare == i then
+                btn.BackgroundColor3 = Color3.fromRGB(120, 180, 255)
+            elseif highlightMoves[i] then
+                btn.BackgroundColor3 = Color3.fromRGB(150, 220, 150)
+            else
+                local f, r = fromIdx(i)
+                local isLight = (f + r) % 2 == 1
+                if isLight then btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
+                else btn.BackgroundColor3 = Color3.fromRGB(181, 136, 99) end
+            end
+            if piece ~= "" and piece:sub(1,1) == "w" then
+                btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            else
+                btn.TextColor3 = Color3.fromRGB(0, 0, 0)
+            end
+        end
+    end
+end
+
+for rank = 0, 7 do
+    for file = 0, 7 do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, CELL, 0, CELL)
+        btn.Position = UDim2.new(0, file * CELL, 0, (7 - rank) * CELL)
+        btn.Text = ""
+        btn.TextSize = 26
+        btn.Font = Enum.Font.GothamBold
+        btn.TextColor3 = Color3.fromRGB(0, 0, 0)
+        btn.BackgroundColor3 = Color3.fromRGB(240, 217, 181)
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Active = true
+        btn.ZIndex = 1
+        btn.Parent = boardHolder
+        buttons[idx(file, rank)] = btn
+
+        local tstroke = Instance.new("UIStroke")
+        tstroke.Color = Color3.fromRGB(0, 0, 0)
+        tstroke.Thickness = 1
+        tstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.TextColorContext
+        tstroke.Parent = btn
+
+        btn.MouseButton1Click:Connect(function()
+            local i = idx(file, rank)
+            if selectedSquare == nil then
+                if board[i] ~= "" and board[i]:sub(1,1) == sideToMove then
+                    selectedSquare = i
+                    highlightMoves = {}
+                    local moves = generateLegalMoves(board, sideToMove, castling, enPassant)
+                    for _, m in ipairs(moves) do
+                        if m.from == selectedSquare then highlightMoves[m.to] = true end
+                    end
+                    renderBoard()
+                end
+            else
+                if i == selectedSquare then
+                    selectedSquare = nil; highlightMoves = {}; renderBoard()
+                else
+                    local moves = generateLegalMoves(board, sideToMove, castling, enPassant)
+                    local chosen = nil
+                    for _, m in ipairs(moves) do
+                        if m.from == selectedSquare and m.to == i then
+                            chosen = m; break
+                        end
+                    end
+                    if chosen then
+                        applyMove(board, chosen, castling, enPassant)
+                        sideToMove = sideToMove == "w" and "b" or "w"
+                        if sideToMove == "w" then fullmove = fullmove + 1 end
+                        selectedSquare = nil; highlightMoves = {}
+                        renderBoard()
+                        suggestBestMove()
+                    else
+                        local p = board[i]
+                        if p ~= "" and p:sub(1,1) == sideToMove then
+                            selectedSquare = i
+                            highlightMoves = {}
+                            local mv = generateLegalMoves(board, sideToMove, castling, enPassant)
+                            for _, m in ipairs(mv) do
+                                if m.from == selectedSquare then highlightMoves[m.to] = true end
+                            end
+                            renderBoard()
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end
+
+print("[Chess] Board buttons ready")
+
+-- ============================================================
+-- Arrow
+-- ============================================================
+function cellCenter(i)
+    local f, r = fromIdx(i)
+    local x = f * CELL + CELL / 2
+    local y = (7 - r) * CELL + CELL / 2
+    return x, y
+end
+
+function clearArrow()
+    arrowShaft.Visible = false
+    arrowHead.Visible = false
+end
+
+function drawArrow(fromIdxNum, toIdxNum)
+    clearArrow()
+    local x1, y1 = cellCenter(fromIdxNum)
+    local x2, y2 = cellCenter(toIdxNum)
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx*dx + dy*dy)
+    if len < 1 then return end
+
+    local startPad = CELL * 0.35
+    local endPad = CELL * 0.45
+    local sx = x1 + dx / len * startPad
+    local sy = y1 + dy / len * startPad
+    local ex = x2 - dx / len * endPad
+    local ey = y2 - dy / len * endPad
+    local shaftLen = math.sqrt((ex-sx)^2 + (ey-sy)^2)
+    local angle = math.deg(math.atan2(dy, dx))
+
+    arrowShaft.Size = UDim2.new(0, shaftLen, 0, 6)
+    arrowShaft.Position = UDim2.new(0, (sx + ex) / 2, 0, (sy + ey) / 2)
+    arrowShaft.Rotation = angle
+    arrowShaft.Visible = true
+
+    arrowHead.Size = UDim2.new(0, 14, 0, 14)
+    arrowHead.Position = UDim2.new(0, x2 - dx / len * endPad, 0, y2 - dy / len * endPad)
+    arrowHead.Rotation = angle + 45
+    arrowHead.Visible = true
+end
+
+print("[Chess] Arrow ready")
+-- ============================================================
+-- Suggest + handlers
 -- ============================================================
 function suggestBestMove()
     if inCheck(board, sideToMove) then
@@ -707,11 +722,10 @@ function suggestBestMove()
     drawArrow(move.from, move.to)
 end
 
--- ============================================================
--- 10. Buttons
--- ============================================================
 logoBtn.MouseButton1Click:Connect(function()
+    print("[Chess] Logo clicked!")
     boardFrame.Visible = not boardFrame.Visible
+    print("[Chess] Board visible = " .. tostring(boardFrame.Visible))
     if boardFrame.Visible then renderBoard() end
 end)
 
@@ -732,10 +746,21 @@ clearArrowBtn.MouseButton1Click:Connect(function()
     clearArrow()
 end)
 
+-- Keyboard shortcut "K" as backup
+local UserInputService = game:GetService("UserInputService")
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.K then
+        print("[Chess] K pressed!")
+        boardFrame.Visible = not boardFrame.Visible
+        if boardFrame.Visible then renderBoard() end
+    end
+end)
+
 -- ============================================================
--- 11. Init
+-- Init
 -- ============================================================
 renderBoard()
 suggestLabel.Text = "Select a piece, then a target..."
 
-print("[Chess Helper v2] Loaded! Click the N button.")
+print("[Chess] LOADED SUCCESSFULLY")
