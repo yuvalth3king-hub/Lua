@@ -1,7 +1,7 @@
 -- ============================================================
--- RoChess Helper v18 | Complete script
+-- RoChess Helper v19 | Fixed arrows using game's setArrow signature
 -- ============================================================
-print("[RoChess v18] START")
+print("[RoChess v19] START")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,13 +14,13 @@ local function safeRequire(parent, name)
         return require(m)
     end)
     if ok then return mod end
-    warn("[RoChess v18] Failed to require " .. name)
+    warn("[RoChess v19] Failed to require " .. name)
     return nil
 end
 
 local Chess = ReplicatedStorage:FindFirstChild("Chess")
 if not Chess then
-    warn("[RoChess v18] Chess module not found.")
+    warn("[RoChess v19] Chess module not found.")
     return
 end
 
@@ -31,12 +31,12 @@ local VortexBot = safeRequire(Chess, "VortexBot")
 local Client = ReplicatedStorage:FindFirstChild("ChessClient")
 local App = Client and safeRequire(Client, "App")
 if not App then
-    warn("[RoChess v18] ChessClient.App not found.")
+    warn("[RoChess v19] ChessClient.App not found.")
     return
 end
 
 -- ============================================================
--- Board state (0-63, index 0 = a8, 63 = h1)
+-- Board state (0-63, 0=a8, 63=h1)
 -- ============================================================
 local board = {}
 for i = 0, 63 do board[i] = "" end
@@ -120,7 +120,7 @@ local function syncState()
     return true
 end
 
-print("[RoChess v18] Part 1 ready")
+print("[RoChess v19] Part 1 ready")
 -- ============================================================
 -- Local negamax engine
 -- ============================================================
@@ -132,7 +132,7 @@ local PST = {
     B = { -20,-10,-10,-10,-10,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,10,10,5,0,-10, -10,5,5,10,10,5,5,-10, -10,0,10,10,10,10,0,-10, -10,10,10,10,10,10,10,-10, -10,5,0,0,0,0,5,-10, -20,-10,-10,-10,-10,-10,-10,-20 },
     R = { 0,0,0,0,0,0,0,0, 5,10,10,10,10,10,10,5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, 0,0,0,5,5,0,0,0 },
     Q = { -20,-10,-10,-5,-5,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,5,5,5,0,-10, -5,0,5,5,5,5,0,-5, 0,0,5,5,5,5,0,-5, -10,5,5,5,5,5,0,-10, -10,0,5,0,0,0,0,-10, -20,-10,-10,-5,-5,-10,-10,-20 },
-    K = { -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20, 20,30,10,0,0,10,30,20 },
+    K = { -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20,20,30,10,0,0,10,30,20 },
 }
 
 local KNIGHT_D = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
@@ -428,9 +428,9 @@ local function search(st, depth, alpha, beta, ply)
     return best
 end
 
-print("[RoChess v18] Part 2 ready")
+print("[RoChess v19] Part 2 ready")
 -- ============================================================
--- Coordinates + notation helpers
+-- Coordinate + notation helpers
 -- ============================================================
 local function mirrorW(i)
     return (7 - math.floor(i / 8)) * 8 + (i % 8)
@@ -461,17 +461,26 @@ local function formatNotation(move, boardRef)
     return notation
 end
 
+local function moveToUci(move)
+    local ff, fr = move.from % 8, math.floor(move.from / 8)
+    local tf, tr = move.to % 8, math.floor(move.to / 8)
+    local fromStr = string.sub("abcdefgh", ff + 1, ff + 1) .. tostring(8 - fr)
+    local toStr = string.sub("abcdefgh", tf + 1, tf + 1) .. tostring(8 - tr)
+    local promo = move.promo and move.promo ~= "" and move.promo:lower() or ""
+    return fromStr .. toStr .. promo
+end
+
 -- ============================================================
 -- Panel
 -- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
-    local old = parentGui:FindFirstChild("RoChessHelperV18")
+    local old = parentGui:FindFirstChild("RoChessHelperV19")
     if old then old:Destroy() end
 end)
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "RoChessHelperV18"
+gui.Name = "RoChessHelperV19"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
@@ -490,7 +499,7 @@ Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -20, 0, 20)
 status.Position = UDim2.new(0, 10, 0, 6)
-status.Text = "RoChess v18"
+status.Text = "RoChess v19"
 status.TextColor3 = Color3.fromRGB(200, 200, 200)
 status.BackgroundTransparency = 1
 status.Font = Enum.Font.Gotham
@@ -547,97 +556,56 @@ autoBtn.Parent = panel
 Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
 
 -- ============================================================
--- Arrow overlay
+-- Arrow drawing: PotentChess signature
+-- App.board:setArrow(key, from, to, color, alpha)
+-- from/to are 1-64 (a1=1)
 -- ============================================================
-local arrowShaft = Instance.new("Frame")
-arrowShaft.BackgroundColor3 = Color3.fromRGB(0, 220, 0)
-arrowShaft.BorderSizePixel = 0
-arrowShaft.Visible = false
-arrowShaft.ZIndex = 9999
-arrowShaft.AnchorPoint = Vector2.new(0.5, 0.5)
-arrowShaft.Parent = gui
+local ARROW_KEYS = {
+    myBest = "rochess_my_best",
+    oppPred = "rochess_opp_pred",
+}
 
-local arrowHead = Instance.new("Frame")
-arrowHead.BackgroundColor3 = Color3.fromRGB(0, 220, 0)
-arrowHead.BorderSizePixel = 0
-arrowHead.Visible = false
-arrowHead.ZIndex = 9999
-arrowHead.AnchorPoint = Vector2.new(0.5, 0.5)
-arrowHead.Parent = gui
-
-local function clearArrowOverlay()
-    arrowShaft.Visible = false
-    arrowHead.Visible = false
-end
-
-local function findSquareFrame(gameSq)
-    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
-    if not pgui then return nil end
-    local chessUI = pgui:FindFirstChild("ChessUI")
-    if not chessUI then return nil end
-    local root = chessUI:FindFirstChild("Root")
-    if not root then return nil end
-    local boardFrame = root:FindFirstChild("Board")
-    if not boardFrame then return nil end
-    local squares = boardFrame:FindFirstChild("Squares")
-    if not squares then return nil end
-    for _, name in ipairs({"S" .. gameSq, "Square" .. gameSq, "Sq" .. gameSq}) do
-        local fr = squares:FindFirstChild(name)
-        if fr and fr:IsA("GuiObject") then return fr end
+local function uciToIndices(uci)
+    local fromStr = uci:sub(1,2)
+    local toStr = uci:sub(3,4)
+    if Engine and type(Engine.algToIndex64) == "function" then
+        local ok, fromIdx, toIdx = pcall(function()
+            return Engine.algToIndex64(fromStr), Engine.algToIndex64(toStr)
+        end)
+        if ok and fromIdx and toIdx then return fromIdx, toIdx end
     end
-    return nil
-end
-
-local function drawOverlayArrow(from0, to0, color)
-    local fromSq = toGameSquare(from0)
-    local toSq = toGameSquare(to0)
-    local fromFrame = findSquareFrame(fromSq)
-    local toFrame = findSquareFrame(toSq)
-    if not fromFrame or not toFrame then
-        clearArrowOverlay()
-        return
+    -- fallback
+    local function parse(alg)
+        local f = string.byte(alg, 1) - 96
+        local r = tonumber(alg:sub(2,2))
+        if not f or not r then return nil end
+        return (r - 1) * 8 + f
     end
-    local ap1, as1 = fromFrame.AbsolutePosition, fromFrame.AbsoluteSize
-    local ap2 = toFrame.AbsolutePosition
-    local x1, y1 = ap1.X + as1.X / 2, ap1.Y + as1.Y / 2
-    local x2, y2 = ap2.X + as1.X / 2, ap2.Y + as1.Y / 2
-    local dx, dy = x2 - x1, y2 - y1
-    local len = math.sqrt(dx*dx + dy*dy)
-    if len < 1 then return end
-    local cell = as1.X
-    local startPad = cell * 0.30
-    local endPad = cell * 0.35
-    local sx = x1 + dx/len * startPad
-    local sy = y1 + dy/len * startPad
-    local ex = x2 - dx/len * endPad
-    local ey = y2 - dy/len * endPad
-    local shaftLen = math.sqrt((ex-sx)^2 + (ey-sy)^2)
-    local angle = math.deg(math.atan2(dy, dx))
-    arrowShaft.BackgroundColor3 = color
-    arrowHead.BackgroundColor3 = color
-    arrowShaft.Size = UDim2.new(0, shaftLen, 0, math.max(6, cell * 0.18))
-    arrowShaft.Position = UDim2.new(0, (sx + ex) / 2, 0, (sy + ey) / 2)
-    arrowShaft.Rotation = angle
-    arrowShaft.Visible = true
-    arrowHead.Size = UDim2.new(0, cell * 0.35, 0, cell * 0.35)
-    arrowHead.Position = UDim2.new(0, ex, 0, ey)
-    arrowHead.Rotation = angle + 45
-    arrowHead.Visible = true
+    return parse(fromStr), parse(toStr)
 end
 
-local function drawGameArrow(from0, to0, color)
-    local fromSq = toGameSquare(from0)
-    local toSq = toGameSquare(to0)
-    local ok, res = pcall(function()
-        if App.board and type(App.board.setArrow) == "function" then
-            return App.board.setArrow(fromSq, toSq, color)
+local function clearGameArrows()
+    if App and App.board and type(App.board.setArrow) == "function" then
+        for _, key in pairs(ARROW_KEYS) do
+            pcall(function()
+                App.board:setArrow(key, nil)
+            end)
         end
-    end)
-    if ok and res ~= nil then
-        clearArrowOverlay()
-        return
     end
-    drawOverlayArrow(from0, to0, color)
+end
+
+local function drawGameArrow(uci, color, key)
+    if not uci or #uci < 4 then return end
+    local fromIdx, toIdx = uciToIndices(uci)
+    if not fromIdx or not toIdx then return end
+    if not (App and App.board and type(App.board.setArrow) == "function") then return end
+
+    local ok, err = pcall(function()
+        App.board:setArrow(key, fromIdx, toIdx, color, 0.5)
+    end)
+    if not ok then
+        warn("[RoChess v19] setArrow error:", err)
+    end
 end
 
 -- ============================================================
@@ -696,7 +664,7 @@ local function findBestWithOpp()
 end
 
 -- ============================================================
--- Execute move via game's own API
+-- Execute move
 -- ============================================================
 local function performMove(move)
     local fromSq = toGameSquare(move.from)
@@ -714,7 +682,7 @@ local function performMove(move)
         ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId)
     end
     if not ok then
-        warn("[RoChess v18] performMove error:", res)
+        warn("[RoChess v19] performMove error:", res)
         return false
     end
     return res ~= false
@@ -739,10 +707,13 @@ local function autoPlayTick()
     if not myMove then return end
     myMoveLabel.Text = "My move: " .. myNot
     oppMoveLabel.Text = "Opp pred: " .. oppNot
-    drawGameArrow(myMove.from, myMove.to, Color3.fromRGB(0, 220, 0))
+
+    clearGameArrows()
+    drawGameArrow(moveToUci(myMove), Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
     if oppMove then
-        drawGameArrow(oppMove.from, oppMove.to, Color3.fromRGB(255, 80, 80))
+        drawGameArrow(moveToUci(oppMove), Color3.fromRGB(255, 80, 80), ARROW_KEYS.oppPred)
     end
+
     performMove(myMove)
 end
 
@@ -758,9 +729,10 @@ findBtn.Activated:Connect(function()
     if myMove then
         myMoveLabel.Text = "My move: " .. myNot
         oppMoveLabel.Text = "Opp pred: " .. oppNot
-        drawGameArrow(myMove.from, myMove.to, Color3.fromRGB(0, 220, 0))
+        clearGameArrows()
+        drawGameArrow(moveToUci(myMove), Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
         if oppMove then
-            drawGameArrow(oppMove.from, oppMove.to, Color3.fromRGB(255, 80, 80))
+            drawGameArrow(moveToUci(oppMove), Color3.fromRGB(255, 80, 80), ARROW_KEYS.oppPred)
         end
         status.Text = "Best found"
     else
@@ -772,7 +744,7 @@ autoBtn.Activated:Connect(function()
     autoPlay = not autoPlay
     autoBtn.Text = autoPlay and "Auto: On" or "Auto: Off"
     if not autoPlay then
-        clearArrowOverlay()
+        clearGameArrows()
         myMoveLabel.Text = "My move: -"
         oppMoveLabel.Text = "Opp pred: -"
     else
@@ -787,4 +759,4 @@ task.spawn(function()
     end
 end)
 
-print("[RoChess v18] LOADED! Panel top-left.")
+print("[RoChess v19] LOADED! Panel top-left.")
