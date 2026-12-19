@@ -1,45 +1,51 @@
 -- ============================================================
--- RoChess Helper v12 | Reads game's own board, no custom board
--- Uses: Chess.Engine, Chess.Bot, Chess.VortexBot, ChessClient.App
+-- RoChess Helper v13 | Error handling + real AutoPlay + arrow overlay
 -- ============================================================
-print("[RoChess v12] START")
+print("[RoChess v13] START")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
--- Load the game's own modules
-local Chess = ReplicatedStorage:WaitForChild("Chess", 15)
+-- Safe require with error handling
+local function safeRequire(parent, name)
+    local ok, mod = pcall(function()
+        local m = parent:WaitForChild(name, 10)
+        if not m then return nil end
+        return require(m)
+    end)
+    if ok then return mod end
+    warn("[RoChess v13] Failed to require " .. name)
+    return nil
+end
+
+local Chess = ReplicatedStorage:FindFirstChild("Chess")
 if not Chess then
-    warn("[RoChess v12] Chess module not found. Join RoChess first.")
+    warn("[RoChess v13] Chess module not found. Join RoChess first.")
     return
 end
 
-local Engine = require(Chess:WaitForChild("Engine"))
-local Bot = require(Chess:WaitForChild("Bot"))
+local Engine = safeRequire(Chess, "Engine")
+local Bot = safeRequire(Chess, "Bot")
+local VortexBot = safeRequire(Chess, "VortexBot")
 
-local VortexBot
-pcall(function()
-    VortexBot = require(Chess:WaitForChild("VortexBot"))
-end)
-
-local App
-pcall(function()
-    App = require(ReplicatedStorage:WaitForChild("ChessClient"):WaitForChild("App"))
-end)
+local Client = ReplicatedStorage:FindFirstChild("ChessClient")
+local App = Client and safeRequire(Client, "App")
 
 if not App then
-    warn("[RoChess v12] ChessClient.App not found.")
+    warn("[RoChess v13] ChessClient.App not found.")
     return
 end
 
 local Config = {
-    useVortex = false,      -- true = server engine (stronger)
+    useVortex = false,
     depth = 14,
     searchTime = 1.0,
     autoPlay = false,
+    moveDelay = 0.6,       -- seconds between auto-play moves
     showArrow = true,
-    arrowColor = Color3.fromRGB(0, 200, 0),
+    arrowColor = Color3.fromRGB(0, 220, 0),
 }
 
 local state = {
@@ -47,12 +53,42 @@ local state = {
     bestUci = nil,
     bestScore = nil,
     thinking = false,
-    lastArrow = nil,
+    lastAutoAttempt = 0,
 }
 
-print("[RoChess v12] Modules loaded")
+-- Helper: UCI string -> 1-based game square (a1 = 1)
+local FILES = "abcdefgh"
+local function uciToGameSquares(uci)
+    local f1 = FILES:find(uci:sub(1,1)) or 0
+    local r1 = tonumber(uci:sub(2,2)) or 0
+    local f2 = FILES:find(uci:sub(3,3)) or 0
+    local r2 = tonumber(uci:sub(4,4)) or 0
+    local fromSq = (r1 - 1) * 8 + f1
+    local toSq   = (r2 - 1) * 8 + f2
+    return fromSq, toSq
+end
+
+local PROMO_ID = { q = 5, r = 4, b = 3, n = 2 }
+
+local function getPromoId(uci)
+    local p = uci:sub(5,5)
+    if p and p ~= "" then return PROMO_ID[p:lower()] end
+    return nil
+end
+
+-- Safe call helper
+local function safeCall(fn, ...)
+    local ok, res = pcall(fn, ...)
+    if not ok then
+        warn("[RoChess v13] safeCall error:", res)
+        return nil
+    end
+    return res
+end
+
+print("[RoChess v13] Modules loaded")
 -- ============================================================
--- Move calculation using game's Bot / VortexBot
+-- Analysis + AutoPlay + Arrow Overlay
 -- ============================================================
 local function getSession()
     return App.session
@@ -61,25 +97,124 @@ end
 local function isMyTurn()
     local s = getSession()
     if not s then return false end
-    local ok, res = pcall(function()
-        if type(s.isMyTurn) == "function" then return s:isMyTurn() end
-        return nil
+    local res = safeCall(function()
+        if type(s.isMyTurn) == "function" then
+            return s:isMyTurn()
+        end
     end)
-    if ok and res ~= nil then return res end
-    -- fallback: compare side
+    if res ~= nil then return res end
+    -- Fallback
     local side = s.side or s.turn
-    if side then
-        local myColor = s.myColor or s.color or "w"
-        return side == myColor
-    end
+    local myColor = s.myColor or s.color
+    if side and myColor then return side == myColor end
     return false
 end
 
-local function findBestMove()
-    if state.thinking then return end
-    if not isMyTurn() then
+-- ============================================================
+-- Arrow overlay (drawn on top of the real board)
+-- ============================================================
+local arrowGui = Instance.new("ScreenGui")
+arrowGui.Name = "RoChessArrowOverlay"
+arrowGui.ResetOnSpawn = false
+arrowGui.IgnoreGuiInset = true
+arrowGui.DisplayOrder = 9999
+arrowGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local shaft = Instance.new("Frame")
+shaft.BackgroundColor3 = Config.arrowColor
+shaft.BorderSizePixel = 0
+shaft.Visible = false
+shaft.ZIndex = 9999
+shaft.AnchorPoint = Vector2.new(0.5, 0.5)
+shaft.Parent = arrowGui
+
+local head = Instance.new("Frame")
+head.BackgroundColor3 = Config.arrowColor
+head.BorderSizePixel = 0
+head.Visible = false
+head.ZIndex = 9999
+head.AnchorPoint = Vector2.new(0.5, 0.5)
+head.Parent = arrowGui
+
+-- Find a square frame by 1-based index (a1=1)
+local function findSquareFrame(sq)
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not gui then return nil end
+    local chessUI = gui:FindFirstChild("ChessUI")
+    if not chessUI then return nil end
+    local root = chessUI:FindFirstChild("Root")
+    if not root then return nil end
+    local board = root:FindFirstChild("Board")
+    if not board then return nil end
+    local squares = board:FindFirstChild("Squares")
+    if not squares then return nil end
+    local frame = squares:FindFirstChild("S" .. tostring(sq))
+    if frame and frame:IsA("GuiObject") then return frame end
+    return nil
+end
+
+local function drawArrow(fromSq, toSq)
+    local fromFrame = findSquareFrame(fromSq)
+    local toFrame = findSquareFrame(toSq)
+    if not fromFrame or not toFrame then
+        shaft.Visible = false
+        head.Visible = false
         return
     end
+
+    local a1 = fromFrame.AbsolutePosition
+    local a2 = toFrame.AbsolutePosition
+    local s1 = fromFrame.AbsoluteSize
+    local s2 = toFrame.AbsoluteSize
+
+    local x1, y1 = a1.X + s1.X / 2, a1.Y + s1.Y / 2
+    local x2, y2 = a2.X + s2.X / 2, a2.Y + s2.Y / 2
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx*dx + dy*dy)
+    if len < 1 then return end
+
+    local cell = s1.X
+    local startPad = cell * 0.30
+    local endPad = cell * 0.35
+    local sx = x1 + dx/len * startPad
+    local sy = y1 + dy/len * startPad
+    local ex = x2 - dx/len * endPad
+    local ey = y2 - dy/len * endPad
+    local shaftLen = math.sqrt((ex-sx)^2 + (ey-sy)^2)
+    local angle = math.deg(math.atan2(dy, dx))
+
+    shaft.Size = UDim2.new(0, shaftLen, 0, math.max(6, cell * 0.18))
+    shaft.Position = UDim2.new(0, (sx + ex) / 2, 0, (sy + ey) / 2)
+    shaft.Rotation = angle
+    shaft.Visible = true
+
+    head.Size = UDim2.new(0, cell * 0.35, 0, cell * 0.35)
+    head.Position = UDim2.new(0, ex, 0, ey)
+    head.Rotation = angle + 45
+    head.Visible = true
+end
+
+local function clearArrow()
+    shaft.Visible = false
+    head.Visible = false
+end
+
+-- Keep arrow synced while the board moves
+RunService.RenderStepped:Connect(function()
+    if not Config.showArrow or not state.bestUci then
+        if shaft.Visible then clearArrow() end
+        return
+    end
+    local fromSq, toSq = uciToGameSquares(state.bestUci)
+    drawArrow(fromSq, toSq)
+end)
+
+-- ============================================================
+-- Analysis
+-- ============================================================
+local function findBestMove()
+    if state.thinking then return end
+    if not isMyTurn() then return end
     state.thinking = true
 
     local s = getSession()
@@ -91,21 +226,21 @@ local function findBestMove()
 
     local bestUci, score
 
-    if Config.useVortex and VortexBot then
-        local ok, res = pcall(function()
+    if Config.useVortex and VortexBot and type(VortexBot.analyse) == "function" then
+        local res = safeCall(function()
             return VortexBot.analyse(fen, moves, Config.searchTime, Config.depth)
         end)
-        if ok and res then
+        if res then
             bestUci = res.uci or res.move or res.best
             score = res.score or res.eval
         end
     end
 
-    if not bestUci and Bot then
-        local ok, res = pcall(function()
+    if not bestUci and Bot and type(Bot.analyse) == "function" then
+        local res = safeCall(function()
             return Bot.analyse(fen, moves, Config.searchTime, Config.depth)
         end)
-        if ok and res then
+        if res then
             bestUci = res.uci or res.move or res.best
             score = res.score or res.eval
         end
@@ -118,84 +253,70 @@ local function findBestMove()
 
     state.bestUci = bestUci
     state.bestScore = score
-
-    -- Draw arrow on the game's own board
-    if Config.showArrow then
-        drawGameArrow(bestUci, Config.arrowColor)
-    end
-
-    -- Auto play
-    if Config.autoPlay then
-        task.wait(0.2)
-        local ok, err = pcall(function()
-            if type(App.onBoardMove) == "function" then
-                return App.onBoardMove(bestUci)
-            elseif type(App.playMove) == "function" then
-                return App.playMove(bestUci)
-            end
-        end)
-        if not ok then
-            warn("[RoChess v12] onBoardMove error:", err)
-        end
-    end
-
     state.thinking = false
 end
 
--- Draw arrow using the game's own board API (if available)
-function drawGameArrow(uci, color)
-    local s = getSession()
-    if not s or not s.board then return end
-
-    local fromFile = uci:sub(1,1)
-    local fromRank = uci:sub(2,2)
-    local toFile = uci:sub(3,3)
-    local toRank = uci:sub(4,4)
-
-    -- Try App.board.setArrow (game's own arrow API)
-    pcall(function()
-        if App.board and type(App.board.setArrow) == "function" then
-            App.board.setArrow(fromFile .. fromRank, toFile .. toRank, color)
-        end
-    end)
-
-    -- Fallback: try Engine.algToIndex64 + board:setArrow
-    pcall(function()
-        if Engine.algToIndex64 and App.board and type(App.board.setArrow) == "function" then
-            local fromIdx = Engine.algToIndex64(fromFile .. fromRank)
-            local toIdx = Engine.algToIndex64(toFile .. toRank)
-            App.board.setArrow(fromIdx, toIdx, color)
-        end
-    end)
-end
-
-function clearGameArrow()
-    pcall(function()
-        if App.board and type(App.board.setArrow) == "function" then
-            App.board.setArrow(nil, nil, nil)
-        end
-    end)
-end
-
-print("[RoChess v12] Engine ready")
 -- ============================================================
--- Small control panel + auto loop
+-- AutoPlay: execute move via game's own API
+-- ============================================================
+local function performMove(uci)
+    local s = getSession()
+    if not s then return false end
+
+    local fromSq, toSq = uciToGameSquares(uci)
+    local promoId = getPromoId(uci)
+
+    local ok, res = pcall(function()
+        if type(App.onBoardMove) == "function" then
+            return App.onBoardMove(fromSq, toSq, promoId)
+        elseif type(App.playMove) == "function" then
+            return App.playMove(fromSq, toSq, promoId)
+        end
+    end)
+
+    if not ok then
+        warn("[RoChess v13] performMove error:", res)
+        return false
+    end
+    return res ~= false
+end
+
+local function autoPlayTick()
+    if not Config.autoPlay then return end
+    if state.thinking then return end
+    if not isMyTurn() then return end
+    if os.clock() - state.lastAutoAttempt < Config.moveDelay then return end
+
+    state.lastAutoAttempt = os.clock()
+    findBestMove()
+
+    if state.bestUci then
+        local ok = performMove(state.bestUci)
+        if not ok then
+            warn("[RoChess v13] AutoPlay move failed")
+        end
+    end
+end
+
+print("[RoChess v13] Engine + AutoPlay ready")
+-- ============================================================
+-- GUI + sync loop
 -- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
-    local old = parentGui:FindFirstChild("RoChessHelperV12")
+    local old = parentGui:FindFirstChild("RoChessHelperV13")
     if old then old:Destroy() end
 end)
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "RoChessHelperV12"
+gui.Name = "RoChessHelperV13"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
 gui.Parent = parentGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.new(0, 220, 0, 130)
+panel.Size = UDim2.new(0, 230, 0, 140)
 panel.Position = UDim2.new(0, 20, 0, 80)
 panel.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
 panel.BorderSizePixel = 0
@@ -207,7 +328,7 @@ Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -50, 0, 28)
 title.Position = UDim2.new(0, 10, 0, 4)
-title.Text = "RoChess Helper v12"
+title.Text = "RoChess Helper v13"
 title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
@@ -238,24 +359,11 @@ statusLabel.TextSize = 12
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = panel
 
-local autoBtn = Instance.new("TextButton")
-autoBtn.Size = UDim2.new(0, 95, 0, 28)
-autoBtn.Position = UDim2.new(0, 10, 1, -38)
-autoBtn.Text = "Auto Play: Off"
-autoBtn.TextSize = 11
-autoBtn.Font = Enum.Font.GothamBold
-autoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-autoBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
-autoBtn.BorderSizePixel = 0
-autoBtn.Active = true
-autoBtn.Parent = panel
-Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
-
 local findBtn = Instance.new("TextButton")
-findBtn.Size = UDim2.new(0, 95, 0, 28)
-findBtn.Position = UDim2.new(1, -105, 1, -38)
+findBtn.Size = UDim2.new(0, 100, 0, 30)
+findBtn.Position = UDim2.new(0, 10, 1, -40)
 findBtn.Text = "Find Move"
-findBtn.TextSize = 11
+findBtn.TextSize = 12
 findBtn.Font = Enum.Font.GothamBold
 findBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 findBtn.BackgroundColor3 = Color3.fromRGB(60, 130, 90)
@@ -264,43 +372,49 @@ findBtn.Active = true
 findBtn.Parent = panel
 Instance.new("UICorner", findBtn).CornerRadius = UDim.new(0, 6)
 
+local autoBtn = Instance.new("TextButton")
+autoBtn.Size = UDim2.new(0, 100, 0, 30)
+autoBtn.Position = UDim2.new(1, -110, 1, -40)
+autoBtn.Text = "Auto: Off"
+autoBtn.TextSize = 12
+autoBtn.Font = Enum.Font.GothamBold
+autoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+autoBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
+autoBtn.BorderSizePixel = 0
+autoBtn.Active = true
+autoBtn.Parent = panel
+Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
+
 -- Handlers
 findBtn.Activated:Connect(function()
     statusLabel.Text = "Thinking..."
     findBestMove()
     if state.bestUci then
         statusLabel.Text = "Best: " .. state.bestUci
+    else
+        statusLabel.Text = "No move found"
     end
 end)
 
 autoBtn.Activated:Connect(function()
     Config.autoPlay = not Config.autoPlay
-    autoBtn.Text = Config.autoPlay and "Auto Play: On" or "Auto Play: Off"
+    autoBtn.Text = Config.autoPlay and "Auto: On" or "Auto: Off"
     if Config.autoPlay then
-        task.spawn(function()
-            while Config.autoPlay and gui.Parent do
-                if isMyTurn() then
-                    statusLabel.Text = "Thinking..."
-                    findBestMove()
-                    if state.bestUci then
-                        statusLabel.Text = "Played: " .. state.bestUci
-                    end
-                else
-                    statusLabel.Text = "Waiting for your turn..."
-                end
-                task.wait(1.5)
-            end
-        end)
+        statusLabel.Text = "AutoPlay enabled"
+    else
+        statusLabel.Text = "AutoPlay disabled"
+        clearArrow()
     end
 end)
 
 closeBtn.Activated:Connect(function()
     Config.autoPlay = false
-    clearGameArrow()
+    clearArrow()
+    arrowGui:Destroy()
     gui:Destroy()
 end)
 
--- Auto-sync loop
+-- Sync loop: detect new plies, update status, run AutoPlay
 task.spawn(function()
     while gui.Parent do
         local s = getSession()
@@ -308,16 +422,21 @@ task.spawn(function()
             local ply = #s.ucis
             if ply ~= state.lastPly then
                 state.lastPly = ply
-                clearGameArrow()
+                state.bestUci = nil
+                clearArrow()
                 if isMyTurn() then
-                    statusLabel.Text = "Your turn - tap Find Move"
+                    statusLabel.Text = "Your turn"
                 else
                     statusLabel.Text = "Opponent's turn..."
                 end
             end
         end
-        task.wait(1.0)
+        -- AutoPlay tick
+        if Config.autoPlay then
+            autoPlayTick()
+        end
+        task.wait(0.5)
     end
 end)
 
-print("[RoChess v12] LOADED! Panel top-left.")
+print("[RoChess v13] LOADED! Panel top-left.")
