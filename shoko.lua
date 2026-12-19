@@ -1,7 +1,7 @@
 -- ============================================================
--- RoChess Helper v19 | Fixed arrows using game's setArrow signature
+-- RoChess Helper v20 | FEN-driven engine + game's setArrow
 -- ============================================================
-print("[RoChess v19] START")
+print("[RoChess v20] START")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,13 +14,13 @@ local function safeRequire(parent, name)
         return require(m)
     end)
     if ok then return mod end
-    warn("[RoChess v19] Failed to require " .. name)
+    warn("[RoChess v20] Failed to require " .. name)
     return nil
 end
 
 local Chess = ReplicatedStorage:FindFirstChild("Chess")
 if not Chess then
-    warn("[RoChess v19] Chess module not found.")
+    warn("[RoChess v20] Chess module not found.")
     return
 end
 
@@ -31,12 +31,12 @@ local VortexBot = safeRequire(Chess, "VortexBot")
 local Client = ReplicatedStorage:FindFirstChild("ChessClient")
 local App = Client and safeRequire(Client, "App")
 if not App then
-    warn("[RoChess v19] ChessClient.App not found.")
+    warn("[RoChess v20] ChessClient.App not found.")
     return
 end
 
 -- ============================================================
--- Board state (0-63, 0=a8, 63=h1)
+-- Board state (0-63, 0=a8, 63=h1) + FEN
 -- ============================================================
 local board = {}
 for i = 0, 63 do board[i] = "" end
@@ -106,6 +106,31 @@ local function stateFromUcis(ucis)
     return st
 end
 
+local function boardToFen(st)
+    local rows = {}
+    for r = 0, 7 do
+        local row, empty = {}, 0
+        for f = 0, 7 do
+            local p = st.b[r * 8 + f]
+            if p == "" then
+                empty = empty + 1
+            else
+                if empty > 0 then table.insert(row, tostring(empty)); empty = 0 end
+                table.insert(row, p)
+            end
+        end
+        if empty > 0 then table.insert(row, tostring(empty)) end
+        table.insert(rows, table.concat(row))
+    end
+    local epStr = "-"
+    if st.ep >= 0 then
+        local f = st.ep % 8
+        local r = math.floor(st.ep / 8)
+        epStr = string.sub("abcdefgh", f + 1, f + 1) .. tostring(8 - r)
+    end
+    return table.concat(rows, "/") .. " " .. st.side .. " " .. st.castling .. " " .. epStr .. " 0 1"
+end
+
 local function syncState()
     local s = App.session
     if not s then return false end
@@ -120,12 +145,22 @@ local function syncState()
     return true
 end
 
-print("[RoChess v19] Part 1 ready")
+local function getFen()
+    local s = App.session
+    if s and type(s.fen) == "string" and #s.fen > 10 then
+        return s.fen
+    end
+    if syncState() then
+        return boardToFen({ b = board, side = sideToMove, castling = castling, ep = enPassant })
+    end
+    return nil
+end
+
+print("[RoChess v20] Part 1 ready")
 -- ============================================================
--- Local negamax engine
+-- Engine: Bot.analyse (game's own) + negamax fallback
 -- ============================================================
 local VALUES = { P=100, N=320, B=330, R=500, Q=900, K=0 }
-
 local PST = {
     P = { 0,0,0,0,0,0,0,0, 50,50,50,50,50,50,50,50, 10,10,20,30,30,20,10,10, 5,5,10,25,25,10,5,5, 0,0,0,20,20,0,0,0, 5,-5,-10,0,0,-10,-5,5, 5,10,10,-20,-20,10,10,5, 0,0,0,0,0,0,0,0 },
     N = { -50,-40,-30,-30,-30,-30,-40,-50, -40,-20,0,0,0,0,-20,-40, -30,0,10,15,15,10,0,-30, -30,5,15,20,20,15,5,-30, -30,0,15,20,20,15,0,-30, -30,5,10,15,15,10,5,-30, -40,-20,0,5,5,0,-20,-40, -50,-40,-30,-30,-30,-30,-40,-50 },
@@ -202,15 +237,12 @@ local function findKing(st, side)
     return -1
 end
 
-local function genPseudo(st, capturesOnly)
-    local b = st.b
-    local side = st.side
-    local moves = {}
+local function genPseudo(st)
+    local b, side, moves = st.b, st.side, {}
     for i = 0, 63 do
         local p = b[i]
         if p ~= "" and colorOf(p) == side then
-            local u = p:upper()
-            local f, r = fileOf(i), rankOf(i)
+            local u, f, r = p:upper(), fileOf(i), rankOf(i)
             if u == "P" then
                 local dir = side == "w" and -1 or 1
                 local startRank = side == "w" and 6 or 1
@@ -219,14 +251,12 @@ local function genPseudo(st, capturesOnly)
                 if oneR >= 0 and oneR < 8 then
                     local one = sq(f, oneR)
                     if b[one] == "" then
-                        if not capturesOnly then
-                            if oneR == promoRank then
-                                for _, pr in ipairs({"Q","R","B","N"}) do
-                                    table.insert(moves, { from=i, to=one, captured="", promo=side=="w" and pr or pr:lower(), flags="promo" })
-                                end
-                            else
-                                table.insert(moves, { from=i, to=one, captured="", promo="", flags="" })
+                        if oneR == promoRank then
+                            for _, pr in ipairs({"Q","R","B","N"}) do
+                                table.insert(moves, { from=i, to=one, captured="", promo=side=="w" and pr or pr:lower(), flags="promo" })
                             end
+                        else
+                            table.insert(moves, { from=i, to=one, captured="", promo="", flags="" })
                         end
                         if r == startRank then
                             local two = sq(f, r + 2 * dir)
@@ -261,9 +291,7 @@ local function genPseudo(st, capturesOnly)
                         local t = sq(nf, nr)
                         local tp = b[t]
                         if tp == "" then
-                            if not capturesOnly then
-                                table.insert(moves, { from=i, to=t, captured="", promo="", flags="" })
-                            end
+                            table.insert(moves, { from=i, to=t, captured="", promo="", flags="" })
                         elseif colorOf(tp) ~= side then
                             table.insert(moves, { from=i, to=t, captured=tp, promo="", flags="" })
                         end
@@ -279,9 +307,7 @@ local function genPseudo(st, capturesOnly)
                         local t = sq(nf, nr)
                         local tp = b[t]
                         if tp == "" then
-                            if not capturesOnly then
-                                table.insert(moves, { from=i, to=t, captured="", promo="", flags="" })
-                            end
+                            table.insert(moves, { from=i, to=t, captured="", promo="", flags="" })
                         else
                             if colorOf(tp) ~= side then
                                 table.insert(moves, { from=i, to=t, captured=tp, promo="", flags="" })
@@ -294,27 +320,24 @@ local function genPseudo(st, capturesOnly)
             end
         end
     end
-    if not capturesOnly then
-        local b2 = st.b
-        local opp = enemySide(side)
-        if side == "w" and b2[60] == "K" then
-            if st.castling:find("K") and b2[61] == "" and b2[62] == "" and b2[63] == "R"
-               and not IsAttacked(st, 60, opp) and not IsAttacked(st, 61, opp) and not IsAttacked(st, 62, opp) then
-                table.insert(moves, { from=60, to=62, captured="", promo="", flags="castle" })
-            end
-            if st.castling:find("Q") and b2[59] == "" and b2[58] == "" and b2[57] == "" and b2[56] == "R"
-               and not IsAttacked(st, 60, opp) and not IsAttacked(st, 59, opp) and not IsAttacked(st, 58, opp) then
-                table.insert(moves, { from=60, to=58, captured="", promo="", flags="castle" })
-            end
-        elseif side == "b" and b2[4] == "k" then
-            if st.castling:find("k") and b2[5] == "" and b2[6] == "" and b2[7] == "r"
-               and not IsAttacked(st, 4, opp) and not IsAttacked(st, 5, opp) and not IsAttacked(st, 6, opp) then
-                table.insert(moves, { from=4, to=6, captured="", promo="", flags="castle" })
-            end
-            if st.castling:find("q") and b2[3] == "" and b2[2] == "" and b2[1] == "" and b2[0] == "r"
-               and not IsAttacked(st, 4, opp) and not IsAttacked(st, 3, opp) and not IsAttacked(st, 2, opp) then
-                table.insert(moves, { from=4, to=2, captured="", promo="", flags="castle" })
-            end
+    local b2, opp = st.b, enemySide(side)
+    if side == "w" and b2[60] == "K" then
+        if st.castling:find("K") and b2[61] == "" and b2[62] == "" and b2[63] == "R"
+           and not IsAttacked(st, 60, opp) and not IsAttacked(st, 61, opp) and not IsAttacked(st, 62, opp) then
+            table.insert(moves, { from=60, to=62, captured="", promo="", flags="castle" })
+        end
+        if st.castling:find("Q") and b2[59] == "" and b2[58] == "" and b2[57] == "" and b2[56] == "R"
+           and not IsAttacked(st, 60, opp) and not IsAttacked(st, 59, opp) and not IsAttacked(st, 58, opp) then
+            table.insert(moves, { from=60, to=58, captured="", promo="", flags="castle" })
+        end
+    elseif side == "b" and b2[4] == "k" then
+        if st.castling:find("k") and b2[5] == "" and b2[6] == "" and b2[7] == "r"
+           and not IsAttacked(st, 4, opp) and not IsAttacked(st, 5, opp) and not IsAttacked(st, 6, opp) then
+            table.insert(moves, { from=4, to=6, captured="", promo="", flags="castle" })
+        end
+        if st.castling:find("q") and b2[3] == "" and b2[2] == "" and b2[1] == "" and b2[0] == "r"
+           and not IsAttacked(st, 4, opp) and not IsAttacked(st, 3, opp) and not IsAttacked(st, 2, opp) then
+            table.insert(moves, { from=4, to=2, captured="", promo="", flags="castle" })
         end
     end
     return moves
@@ -326,9 +349,7 @@ local function makeMove(st, m)
     local p = b[m.from]
     if m.flags == "ep" then
         local capSq = m.to + (st.side == "w" and 8 or -8)
-        undo.captured = b[capSq]
-        undo.cf = capSq
-        b[capSq] = ""
+        undo.captured = b[capSq]; undo.cf = capSq; b[capSq] = ""
     end
     b[m.to] = m.promo ~= "" and m.promo or p
     b[m.from] = ""
@@ -345,8 +366,7 @@ local function makeMove(st, m)
     if m.from == 63 or m.to == 63 then c = c:gsub("K", "") end
     if m.from == 0 or m.to == 0 then c = c:gsub("q", "") end
     if m.from == 7 or m.to == 7 then c = c:gsub("k", "") end
-    st.castling = c
-    st.ep = -1
+    st.castling = c; st.ep = -1
     if m.flags == "double" then st.ep = m.from + (st.side == "w" and -8 or 8) end
     st.side = enemySide(st.side)
     return undo
@@ -357,8 +377,7 @@ local function unmakeMove(st, m, undo)
     st.side = enemySide(st.side)
     b[m.from] = undo.moved
     if undo.cf >= 0 then
-        b[undo.cf] = undo.captured
-        b[m.to] = ""
+        b[undo.cf] = undo.captured; b[m.to] = ""
     else
         b[m.to] = undo.captured
     end
@@ -368,32 +387,26 @@ local function unmakeMove(st, m, undo)
         elseif m.to == 6 then b[7] = b[5]; b[5] = ""
         elseif m.to == 2 then b[0] = b[3]; b[3] = "" end
     end
-    st.castling = undo.castling
-    st.ep = undo.ep
+    st.castling = undo.castling; st.ep = undo.ep
 end
 
 local function legalMoves(st)
-    local pseudo = genPseudo(st, false)
-    local out = {}
-    local mySide = st.side
+    local pseudo = genPseudo(st)
+    local out, mySide = {}, st.side
     for _, m in ipairs(pseudo) do
         local undo = makeMove(st, m)
-        if not IsAttacked(st, findKing(st, mySide), st.side) then
-            table.insert(out, m)
-        end
+        if not IsAttacked(st, findKing(st, mySide), st.side) then table.insert(out, m) end
         unmakeMove(st, m, undo)
     end
     return out
 end
 
 local function evaluate(st)
-    local score = 0
-    local b = st.b
+    local score, b = 0, st.b
     for i = 0, 63 do
         local p = b[i]
         if p ~= "" then
-            local w = isWhitePiece(p)
-            local u = p:upper()
+            local w, u = isWhitePiece(p), p:upper()
             local tbl = PST[u]
             local v = VALUES[u] + (tbl and tbl[w and (7 - math.floor(i / 8)) * 8 + (i % 8) or i] or 0)
             if w then score = score + v else score = score - v end
@@ -402,21 +415,19 @@ local function evaluate(st)
     return st.side == "w" and score or -score
 end
 
-local function search(st, depth, alpha, beta, ply)
+local function search(st, depth, alpha, beta)
     if depth == 0 then return evaluate(st) end
-    local moves = genPseudo(st, false)
+    local moves = genPseudo(st)
     table.sort(moves, function(a, b2)
         local va = a.captured ~= "" and VALUES[a.captured:upper()] or 0
         local vb = b2.captured ~= "" and VALUES[b2.captured:upper()] or 0
         return va > vb
     end)
-    local best = -math.huge
-    local mySide = st.side
+    local best, mySide = -math.huge, st.side
     for _, m in ipairs(moves) do
         local undo = makeMove(st, m)
-        local ksq = findKing(st, mySide)
-        if not IsAttacked(st, ksq, st.side) then
-            local score = -search(st, depth - 1, -beta, -alpha, ply + 1)
+        if not IsAttacked(st, findKing(st, mySide), st.side) then
+            local score = -search(st, depth - 1, -beta, -alpha)
             unmakeMove(st, m, undo)
             if score > best then best = score end
             if score > alpha then alpha = score end
@@ -428,37 +439,77 @@ local function search(st, depth, alpha, beta, ply)
     return best
 end
 
-print("[RoChess v19] Part 2 ready")
 -- ============================================================
--- Coordinate + notation helpers
+-- getBestMove: Bot.analyse(fen,...) + fallback negamax
 -- ============================================================
-local function mirrorW(i)
-    return (7 - math.floor(i / 8)) * 8 + (i % 8)
-end
-
-local function toGameSquare(idx0)
-    return mirrorW(idx0) + 1
-end
-
-local function indexToAlg(idx0)
-    local f = idx0 % 8
-    local r = math.floor(idx0 / 8)
-    return string.sub("abcdefgh", f + 1, f + 1) .. tostring(8 - r)
-end
-
-local function formatNotation(move, boardRef)
-    if not move then return "-" end
-    local piece = boardRef[move.from] or ""
-    local letter = piece:upper()
-    if letter == "P" then letter = "" end
-    local from = indexToAlg(move.from)
-    local to = indexToAlg(move.to)
-    local sep = (move.captured and move.captured ~= "") and "x" or "-"
-    local notation = letter .. from .. sep .. to
-    if move.promo and move.promo ~= "" then
-        notation = notation .. "=" .. move.promo:upper()
+local function uciToMove(uci)
+    local function parse(alg)
+        local f = string.byte(alg, 1) - 96
+        local r = tonumber(alg:sub(2,2))
+        if not f or not r then return nil end
+        return (8 - r) * 8 + (f - 1)
     end
-    return notation
+    local from = parse(uci:sub(1,2))
+    local to = parse(uci:sub(3,4))
+    if not from or not to then return nil end
+    local promo = uci:sub(5,5)
+    return { from = from, to = to, promo = promo or "", captured = "", flags = "" }
+end
+
+local function getBestMove(fen, movesTable, depth)
+    local bestUci, score
+
+    if Bot and type(Bot.analyse) == "function" then
+        local ok, res = pcall(Bot.analyse, fen, movesTable or {}, 1.0, depth or 3)
+        if ok and res then
+            bestUci = res.uci or res.move or res.best
+            score = res.score or res.eval
+        end
+    end
+
+    if not bestUci and Bot and type(Bot.think) == "function" then
+        local ok, res = pcall(Bot.think, fen, movesTable or {}, "normal")
+        if ok and res then
+            bestUci = res.uci or res.move or res.best
+            score = res.score or res.eval
+        end
+    end
+
+    if bestUci then
+        local move = uciToMove(bestUci)
+        if move then return move, score end
+    end
+
+    -- fallback: local negamax
+    syncState()
+    local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+    local moves = legalMoves(st)
+    if #moves == 0 then return nil end
+    local best, bestScore = nil, -math.huge
+    for _, m in ipairs(moves) do
+        local undo = makeMove(st, m)
+        local s = -search(st, (depth or 3) - 1, -math.huge, math.huge)
+        unmakeMove(st, m, undo)
+        if s > bestScore then bestScore = s; best = m end
+    end
+    return best, bestScore
+end
+
+print("[RoChess v20] Part 2 ready")
+-- ============================================================
+-- Arrow drawing (game's setArrow) + AutoPlay + GUI
+-- ============================================================
+local ARROW_KEYS = { myBest = "rochess_my_best", oppPred = "rochess_opp_pred" }
+
+local function algToIndex64(alg)
+    if Engine and type(Engine.algToIndex64) == "function" then
+        local ok, idx = pcall(Engine.algToIndex64, alg)
+        if ok and type(idx) == "number" then return idx end
+    end
+    local f = string.byte(alg, 1) - 96
+    local r = tonumber(alg:sub(2,2))
+    if not f or not r then return nil end
+    return (r - 1) * 8 + f
 end
 
 local function moveToUci(move)
@@ -470,17 +521,72 @@ local function moveToUci(move)
     return fromStr .. toStr .. promo
 end
 
+local function clearGameArrows()
+    if App and App.board and type(App.board.setArrow) == "function" then
+        for _, key in pairs(ARROW_KEYS) do
+            pcall(App.board.setArrow, App.board, key, nil)
+        end
+    end
+end
+
+local function drawGameArrow(uci, color, key)
+    if not uci or #uci < 4 then return end
+    local fromStr = uci:sub(1,2)
+    local toStr = uci:sub(3,4)
+    local fromIdx = algToIndex64(fromStr)
+    local toIdx = algToIndex64(toStr)
+    if not fromIdx or not toIdx then return end
+    if not (App and App.board and type(App.board.setArrow) == "function") then return end
+    local ok, err = pcall(App.board.setArrow, App.board, key, fromIdx, toIdx, color, 0.5)
+    if not ok then warn("[RoChess v20] setArrow error:", err) end
+end
+
+local function liveSession()
+    local s = App and App.session
+    if s and (s.kind == "online" or s.kind == "bot") then return s end
+    return nil
+end
+
+local function isMyTurn(s)
+    if not s then return false end
+    local ok, res = pcall(function()
+        if type(s.isMyTurn) == "function" then return s:isMyTurn() end
+        if s.isMyTurn ~= nil then return s.isMyTurn end
+        if s.myTurn ~= nil then return s.myTurn end
+        return nil
+    end)
+    return ok and res or false
+end
+
+local function performMove(move)
+    local function mirrorW(i) return (7 - math.floor(i / 8)) * 8 + (i % 8) end
+    local fromSq = mirrorW(move.from) + 1
+    local toSq = mirrorW(move.to) + 1
+    local promoId = nil
+    if move.promo and move.promo ~= "" then
+        local p = move.promo:lower()
+        if p == "q" then promoId = 5
+        elseif p == "r" then promoId = 4
+        elseif p == "b" then promoId = 3
+        elseif p == "n" then promoId = 2 end
+    end
+    local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
+    if not ok then ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId) end
+    if not ok then warn("[RoChess v20] performMove error:", res); return false end
+    return res ~= false
+end
+
 -- ============================================================
--- Panel
+-- GUI
 -- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
-    local old = parentGui:FindFirstChild("RoChessHelperV19")
+    local old = parentGui:FindFirstChild("RoChessHelperV20")
     if old then old:Destroy() end
 end)
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "RoChessHelperV19"
+gui.Name = "RoChessHelperV20"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
@@ -499,7 +605,7 @@ Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -20, 0, 20)
 status.Position = UDim2.new(0, 10, 0, 6)
-status.Text = "RoChess v19"
+status.Text = "RoChess v20"
 status.TextColor3 = Color3.fromRGB(200, 200, 200)
 status.BackgroundTransparency = 1
 status.Font = Enum.Font.Gotham
@@ -556,141 +662,26 @@ autoBtn.Parent = panel
 Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
 
 -- ============================================================
--- Arrow drawing: PotentChess signature
--- App.board:setArrow(key, from, to, color, alpha)
--- from/to are 1-64 (a1=1)
+-- Handlers
 -- ============================================================
-local ARROW_KEYS = {
-    myBest = "rochess_my_best",
-    oppPred = "rochess_opp_pred",
-}
-
-local function uciToIndices(uci)
-    local fromStr = uci:sub(1,2)
-    local toStr = uci:sub(3,4)
-    if Engine and type(Engine.algToIndex64) == "function" then
-        local ok, fromIdx, toIdx = pcall(function()
-            return Engine.algToIndex64(fromStr), Engine.algToIndex64(toStr)
-        end)
-        if ok and fromIdx and toIdx then return fromIdx, toIdx end
-    end
-    -- fallback
-    local function parse(alg)
-        local f = string.byte(alg, 1) - 96
-        local r = tonumber(alg:sub(2,2))
-        if not f or not r then return nil end
-        return (r - 1) * 8 + f
-    end
-    return parse(fromStr), parse(toStr)
+local function findAndDraw()
+    local s = liveSession()
+    if not s then status.Text = "No live session"; return end
+    status.Text = "Thinking..."
+    syncState()
+    local fen = getFen()
+    if not fen then status.Text = "No FEN"; return end
+    local myMove, score = getBestMove(fen, s.moves or {}, 3)
+    if not myMove then status.Text = "No move"; return end
+    local myUci = moveToUci(myMove)
+    myMoveLabel.Text = "My move: " .. myUci
+    clearGameArrows()
+    drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
+    status.Text = "Best found"
 end
 
-local function clearGameArrows()
-    if App and App.board and type(App.board.setArrow) == "function" then
-        for _, key in pairs(ARROW_KEYS) do
-            pcall(function()
-                App.board:setArrow(key, nil)
-            end)
-        end
-    end
-end
+findBtn.Activated:Connect(findAndDraw)
 
-local function drawGameArrow(uci, color, key)
-    if not uci or #uci < 4 then return end
-    local fromIdx, toIdx = uciToIndices(uci)
-    if not fromIdx or not toIdx then return end
-    if not (App and App.board and type(App.board.setArrow) == "function") then return end
-
-    local ok, err = pcall(function()
-        App.board:setArrow(key, fromIdx, toIdx, color, 0.5)
-    end)
-    if not ok then
-        warn("[RoChess v19] setArrow error:", err)
-    end
-end
-
--- ============================================================
--- Session helpers
--- ============================================================
-local function liveSession()
-    local s = App and App.session
-    if s and (s.kind == "online" or s.kind == "bot") then return s end
-    return nil
-end
-
-local function isMyTurn(s)
-    if not s then return false end
-    local ok, res = pcall(function()
-        if type(s.isMyTurn) == "function" then return s:isMyTurn() end
-        if s.isMyTurn ~= nil then return s.isMyTurn end
-        if s.myTurn ~= nil then return s.myTurn end
-        return nil
-    end)
-    return ok and res or false
-end
-
--- ============================================================
--- Best move + opponent prediction
--- ============================================================
-local SEARCH_DEPTH = 3
-
-local function findBestWithOpp()
-    local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
-    local moves = legalMoves(st)
-    if #moves == 0 then return nil, nil, "-", "-" end
-
-    local best, bestScore = nil, -math.huge
-    for _, m in ipairs(moves) do
-        local undo = makeMove(st, m)
-        local score = -search(st, SEARCH_DEPTH - 1, -math.huge, math.huge, 0)
-        unmakeMove(st, m, undo)
-        if score > bestScore then bestScore = score; best = m end
-    end
-    if not best then return nil, nil, "-", "-" end
-
-    local myNot = formatNotation(best, st.b)
-    local undo = makeMove(st, best)
-    local oppMoves = legalMoves(st)
-    local oppBest, oppBestScore = nil, -math.huge
-    for _, m in ipairs(oppMoves) do
-        local undo2 = makeMove(st, m)
-        local score = -search(st, SEARCH_DEPTH - 1, -math.huge, math.huge, 0)
-        unmakeMove(st, m, undo2)
-        if score > oppBestScore then oppBestScore = score; oppBest = m end
-    end
-    local oppNot = oppBest and formatNotation(oppBest, st.b) or "-"
-    unmakeMove(st, best, undo)
-
-    return best, oppBest, myNot, oppNot
-end
-
--- ============================================================
--- Execute move
--- ============================================================
-local function performMove(move)
-    local fromSq = toGameSquare(move.from)
-    local toSq = toGameSquare(move.to)
-    local promoId = nil
-    if move.promo and move.promo ~= "" then
-        local p = move.promo:lower()
-        if p == "q" then promoId = 5
-        elseif p == "r" then promoId = 4
-        elseif p == "b" then promoId = 3
-        elseif p == "n" then promoId = 2 end
-    end
-    local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
-    if not ok then
-        ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId)
-    end
-    if not ok then
-        warn("[RoChess v19] performMove error:", res)
-        return false
-    end
-    return res ~= false
-end
-
--- ============================================================
--- Auto Play
--- ============================================================
 local autoPlay = false
 local lastPly = -1
 
@@ -702,43 +693,17 @@ local function autoPlayTick()
     if ply == lastPly then return end
     if not isMyTurn(s) then return end
     lastPly = ply
-    if not syncState() then return end
-    local myMove, oppMove, myNot, oppNot = findBestWithOpp()
+    syncState()
+    local fen = getFen()
+    if not fen then return end
+    local myMove, score = getBestMove(fen, s.moves or {}, 3)
     if not myMove then return end
-    myMoveLabel.Text = "My move: " .. myNot
-    oppMoveLabel.Text = "Opp pred: " .. oppNot
-
+    local myUci = moveToUci(myMove)
+    myMoveLabel.Text = "My move: " .. myUci
     clearGameArrows()
-    drawGameArrow(moveToUci(myMove), Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
-    if oppMove then
-        drawGameArrow(moveToUci(oppMove), Color3.fromRGB(255, 80, 80), ARROW_KEYS.oppPred)
-    end
-
+    drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
     performMove(myMove)
 end
-
--- ============================================================
--- Button handlers
--- ============================================================
-findBtn.Activated:Connect(function()
-    local s = liveSession()
-    if not s then status.Text = "No live session"; return end
-    status.Text = "Thinking..."
-    if not syncState() then status.Text = "Sync failed"; return end
-    local myMove, oppMove, myNot, oppNot = findBestWithOpp()
-    if myMove then
-        myMoveLabel.Text = "My move: " .. myNot
-        oppMoveLabel.Text = "Opp pred: " .. oppNot
-        clearGameArrows()
-        drawGameArrow(moveToUci(myMove), Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
-        if oppMove then
-            drawGameArrow(moveToUci(oppMove), Color3.fromRGB(255, 80, 80), ARROW_KEYS.oppPred)
-        end
-        status.Text = "Best found"
-    else
-        status.Text = "No move"
-    end
-end)
 
 autoBtn.Activated:Connect(function()
     autoPlay = not autoPlay
@@ -746,7 +711,6 @@ autoBtn.Activated:Connect(function()
     if not autoPlay then
         clearGameArrows()
         myMoveLabel.Text = "My move: -"
-        oppMoveLabel.Text = "Opp pred: -"
     else
         lastPly = -1
     end
@@ -759,4 +723,4 @@ task.spawn(function()
     end
 end)
 
-print("[RoChess v19] LOADED! Panel top-left.")
+print("[RoChess v20] LOADED! Panel top-left.")
