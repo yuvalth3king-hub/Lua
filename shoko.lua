@@ -1,7 +1,7 @@
 -- ============================================================
--- Chess Helper v8 | Unicode pieces + stronger engine
+-- Chess Helper v9 | Negamax + Quiescence + Player-side only
 -- ============================================================
-print("[Chess v8] START")
+print("[Chess v9] START")
 
 local player = game:GetService("Players").LocalPlayer
 local parentGui = player:WaitForChild("PlayerGui")
@@ -10,12 +10,34 @@ pcall(function()
     if old then old:Destroy() end
 end)
 
+-- Board state
 local board = {}
 for i = 1, 64 do board[i] = "" end
 local sideToMove = "w"
 local castling = { wK = true, wQ = true, bK = true, bQ = true }
 local enPassant = nil
 local FILES = "abcdefgh"
+
+-- Player side: engine only calculates for this side
+local playerSide = "w"  -- change to "b" if you play Black
+
+-- Piece display mode: "unicode" or "image"
+local PIECE_MODE = "unicode"
+
+-- Unicode pieces
+local UNICODE = {
+    wp = "♙", wn = "♘", wb = "♗", wr = "♖", wq = "♕", wk = "♔",
+    bp = "♟", bn = "♞", bb = "♝", br = "♜", bq = "♛", bk = "♚",
+}
+
+-- Image asset IDs (replace with real Roblox chess piece decals if needed)
+-- These are placeholder IDs - you can replace with actual chess piece images
+local PIECE_IMAGES = {
+    wp = "rbxassetid://0", wn = "rbxassetid://0", wb = "rbxassetid://0",
+    wr = "rbxassetid://0", wq = "rbxassetid://0", wk = "rbxassetid://0",
+    bp = "rbxassetid://0", bn = "rbxassetid://0", bb = "rbxassetid://0",
+    br = "rbxassetid://0", bq = "rbxassetid://0", bk = "rbxassetid://0",
+}
 
 local function idx(f, r) return r * 8 + f + 1 end
 local function fromIdx(i) return (i - 1) % 8, math.floor((i - 1) / 8) end
@@ -61,13 +83,7 @@ local function setupFromFEN(fen)
     end
 end
 setupFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-
--- Unicode chess pieces (standard, clear, no font dependency issues)
-local GLYPH = {
-    wp = "♙", wn = "♘", wb = "♗", wr = "♖", wq = "♕", wk = "♔",
-    bp = "♟", bn = "♞", bb = "♝", br = "♜", bq = "♛", bk = "♚",
-}
-print("[Chess v8] State ready")
+print("[Chess v9] State ready, playerSide=" .. playerSide)
 function isSquareAttacked(b, f, r, attackerColor)
     for _, d in ipairs({{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}) do
         local tf, tr = f + d[1], r + d[2]
@@ -290,13 +306,13 @@ function applyMove(b, m, castlingTbl, epTbl)
     castlingTbl.bK, castlingTbl.bQ = nc.bK, nc.bQ
     enPassant = nep
 end
-print("[Chess v8] Rules ready")
+print("[Chess v9] Rules ready")
 -- ============================================================
--- Stronger Engine: Alpha-Beta + Quiescence + Piece-Square Tables
+-- Engine: Negamax + Alpha-Beta + Quiescence + PST + MVV-LVA
 -- ============================================================
 local VALUES = { p=100, n=320, b=330, r=500, q=900, k=0 }
 
--- Piece-square tables (from white's perspective, rank 8 at top)
+-- Piece-Square Tables (from white's perspective, rank 8 at top)
 local PST = {
     p = {
         0,0,0,0,0,0,0,0,
@@ -384,10 +400,19 @@ function evaluate(b)
     return score
 end
 
+-- Move ordering: MVV-LVA (Most Valuable Victim - Least Valuable Attacker)
 local function orderMoves(b, moves)
     table.sort(moves, function(a, c)
-        local va = b[a.to] ~= "" and (VALUES[pieceType(b[a.to])] or 0) or 0
-        local vc = b[c.to] ~= "" and (VALUES[pieceType(b[c.to])] or 0) or 0
+        local va = 0
+        local vc = 0
+        if b[a.to] ~= "" then
+            va = (VALUES[pieceType(b[a.to])] or 0) * 10
+            va = va - (VALUES[pieceType(b[a.from])] or 0)
+        end
+        if b[c.to] ~= "" then
+            vc = (VALUES[pieceType(b[c.to])] or 0) * 10
+            vc = vc - (VALUES[pieceType(b[c.from])] or 0)
+        end
         return va > vc
     end)
     return moves
@@ -424,57 +449,56 @@ local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
     return maximizing and alpha or beta
 end
 
-function minimax(b, depth, alpha, beta, maximizing, castlingTbl, epTbl)
+-- Negamax: simpler and faster than minimax
+function negamax(b, depth, alpha, beta, color, castlingTbl, epTbl)
     if depth == 0 then
-        return quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
+        return quiescence(b, alpha, beta, color == "w", castlingTbl, epTbl)
     end
-    local color = maximizing and "w" or "b"
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then
-        if inCheck(b, color) then return maximizing and -100000 or 100000 end
+        if inCheck(b, color) then return -100000 end
         return 0
     end
     orderMoves(b, moves)
-    if maximizing then
-        local best = -math.huge
-        for _, m in ipairs(moves) do
-            local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-            local v = minimax(nb, depth-1, alpha, beta, false, nc, nep)
-            if v > best then best = v end
-            if best > alpha then alpha = best end
-            if beta <= alpha then break end
-        end
-        return best
-    else
-        local best = math.huge
-        for _, m in ipairs(moves) do
-            local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-            local v = minimax(nb, depth-1, alpha, beta, true, nc, nep)
-            if v < best then best = v end
-            if best < beta then beta = best end
-            if beta <= alpha then break end
-        end
-        return best
+    local best = -math.huge
+    for _, m in ipairs(moves) do
+        local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
+        local v = -negamax(nb, depth-1, -beta, -alpha, (color=="w") and "b" or "w", nc, nep)
+        if v > best then best = v end
+        if best > alpha then alpha = best end
+        if beta <= alpha then break end
     end
+    return best
 end
 
-local SEARCH_DEPTH = 3  -- was 1, now 3 with quiescence
+-- Iterative deepening with time limit
+local SEARCH_DEPTH = 3
+local TIME_LIMIT = 1.5  -- seconds
 
 function findBestMove(b, color, castlingTbl, epTbl)
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then return nil end
     orderMoves(b, moves)
-    local bestMove, bestVal = nil, (color=="w") and -math.huge or math.huge
-    for _, m in ipairs(moves) do
-        local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-        local v = minimax(nb, SEARCH_DEPTH - 1, -math.huge, math.huge, color~="w", nc, nep)
-        if (color=="w" and v>bestVal) or (color=="b" and v<bestVal) then
-            bestVal = v; bestMove = m
+    local bestMove, bestVal = nil, -math.huge
+    local start = os.clock()
+    -- Iterative deepening: depth 1, 2, 3... up to SEARCH_DEPTH
+    for d = 1, SEARCH_DEPTH do
+        local localBest, localVal = nil, -math.huge
+        for _, m in ipairs(moves) do
+            local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
+            local v = -negamax(nb, d-1, -math.huge, math.huge, (color=="w") and "b" or "w", nc, nep)
+            if v > localVal then localVal = v; localBest = m end
+            if os.clock() - start > TIME_LIMIT then break end
         end
+        if localBest then bestMove = localBest; bestVal = localVal end
+        if os.clock() - start > TIME_LIMIT then break end
     end
     return bestMove, bestVal
 end
-print("[Chess v8] Engine ready (depth=" .. SEARCH_DEPTH .. " + quiescence)")
+print("[Chess v9] Engine ready (negamax, depth=" .. SEARCH_DEPTH .. ", time limit=" .. TIME_LIMIT .. "s)")
+-- ============================================================
+-- GUI
+-- ============================================================
 local gui = Instance.new("ScreenGui")
 gui.Name = "DeltaChessHelper"
 gui.ResetOnSpawn = false
@@ -503,8 +527,8 @@ local ls = Instance.new("UIStroke")
 ls.Color = Color3.fromRGB(120, 180, 255); ls.Thickness = 3; ls.Parent = logoBtn
 
 local boardFrame = Instance.new("Frame")
-boardFrame.Size = UDim2.new(0, BOARD_SIZE + 40, 0, BOARD_SIZE + 120)
-boardFrame.Position = UDim2.new(0.5, -(BOARD_SIZE+40)/2, 0.5, -(BOARD_SIZE+120)/2)
+boardFrame.Size = UDim2.new(0, BOARD_SIZE + 40, 0, BOARD_SIZE + 130)
+boardFrame.Position = UDim2.new(0.5, -(BOARD_SIZE+40)/2, 0.5, -(BOARD_SIZE+130)/2)
 boardFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
 boardFrame.BorderSizePixel = 0
 boardFrame.Visible = false
@@ -518,7 +542,7 @@ fs.Color = Color3.fromRGB(80, 80, 100); fs.Thickness = 1.5; fs.Parent = boardFra
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -90, 0, 30)
 title.Position = UDim2.new(0, 12, 0, 6)
-title.Text = "Chess Helper v8"
+title.Text = "Chess Helper v9"
 title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
@@ -567,7 +591,7 @@ arrowHead.Parent = boardHolder
 
 local suggestLabel = Instance.new("TextLabel")
 suggestLabel.Size = UDim2.new(1, -40, 0, 34)
-suggestLabel.Position = UDim2.new(0, 20, 1, -76)
+suggestLabel.Position = UDim2.new(0, 20, 1, -86)
 suggestLabel.BackgroundColor3 = Color3.fromRGB(50, 50, 62)
 suggestLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 suggestLabel.Font = Enum.Font.GothamBold
@@ -578,7 +602,7 @@ Instance.new("UICorner", suggestLabel).CornerRadius = UDim.new(0, 8)
 
 local sideBtn = Instance.new("TextButton")
 sideBtn.Size = UDim2.new(0, 120, 0, 30)
-sideBtn.Position = UDim2.new(0, 20, 1, -36)
+sideBtn.Position = UDim2.new(0, 20, 1, -46)
 sideBtn.Text = "Side: White"
 sideBtn.TextSize = 13
 sideBtn.Font = Enum.Font.GothamBold
@@ -591,7 +615,7 @@ Instance.new("UICorner", sideBtn).CornerRadius = UDim.new(0, 6)
 
 local clearArrowBtn = Instance.new("TextButton")
 clearArrowBtn.Size = UDim2.new(0, 110, 0, 30)
-clearArrowBtn.Position = UDim2.new(1, -130, 1, -36)
+clearArrowBtn.Position = UDim2.new(1, -130, 1, -46)
 clearArrowBtn.Text = "Clear arrow"
 clearArrowBtn.TextSize = 13
 clearArrowBtn.Font = Enum.Font.GothamBold
@@ -601,7 +625,10 @@ clearArrowBtn.BorderSizePixel = 0
 clearArrowBtn.Active = true
 clearArrowBtn.Parent = boardFrame
 Instance.new("UICorner", clearArrowBtn).CornerRadius = UDim.new(0, 6)
-print("[Chess v8] GUI built")
+print("[Chess v9] GUI built")
+-- ============================================================
+-- Pieces + board cells + arrow + handlers
+-- ============================================================
 local buttons = {}
 local selectedSquare = nil
 local highlightMoves = {}
@@ -611,7 +638,12 @@ function renderBoard()
         local btn = buttons[i]
         if btn then
             local piece = board[i]
-            btn.Text = piece ~= "" and GLYPH[piece] or ""
+            if PIECE_MODE == "unicode" then
+                btn.Text = piece ~= "" and UNICODE[piece] or ""
+            else
+                -- Image mode: use Text as fallback, ImageLabel would be separate
+                btn.Text = piece ~= "" and UNICODE[piece] or ""
+            end
             if selectedSquare == i then
                 btn.BackgroundColor3 = Color3.fromRGB(100, 160, 255)
             elseif highlightMoves[i] then
@@ -656,7 +688,13 @@ local function handleSquareClick(i)
                 sideToMove = sideToMove == "w" and "b" or "w"
                 selectedSquare = nil; highlightMoves = {}
                 renderBoard()
-                suggestBestMove()
+                -- Only calculate if it's the player's turn
+                if sideToMove == playerSide then
+                    suggestBestMove()
+                else
+                    suggestLabel.Text = "Opponent's turn..."
+                    clearArrow()
+                end
             else
                 local p = board[i]
                 if p ~= "" and p:sub(1,1) == sideToMove then
@@ -734,6 +772,11 @@ function drawArrow(fromIdxNum, toIdxNum)
 end
 
 function suggestBestMove()
+    if sideToMove ~= playerSide then
+        suggestLabel.Text = "Opponent's turn..."
+        clearArrow()
+        return
+    end
     if inCheck(board, sideToMove) then
         if #generateLegalMoves(board, sideToMove, castling, enPassant) == 0 then
             suggestLabel.Text = "Checkmate! " .. (sideToMove=="w" and "Black wins" or "White wins")
@@ -763,14 +806,15 @@ end)
 closeBtn.Activated:Connect(function() boardFrame.Visible = false end)
 
 sideBtn.Activated:Connect(function()
-    sideToMove = sideToMove == "w" and "b" or "w"
-    sideBtn.Text = (sideToMove=="w") and "Side: White" or "Side: Black"
+    playerSide = playerSide == "w" and "b" or "w"
+    sideBtn.Text = (playerSide=="w") and "Side: White" or "Side: Black"
     selectedSquare = nil; highlightMoves = {}
-    clearArrow(); renderBoard(); suggestBestMove()
+    clearArrow(); renderBoard()
+    if sideToMove == playerSide then suggestBestMove() end
 end)
 
 clearArrowBtn.Activated:Connect(function() clearArrow() end)
 
 renderBoard()
 suggestLabel.Text = "Select a piece, then a target..."
-print("[Chess v8] LOADED! Tap ♞ CHESS button.")
+print("[Chess v9] LOADED! Tap ♞ CHESS button. Player side: " .. playerSide)
