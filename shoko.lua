@@ -1,7 +1,8 @@
 -- ============================================================
--- Chess Helper v9 | Negamax + Quiescence + Player-side only
+-- Chess Helper v10 | Strong engine + clear pieces + player-side only
+-- Based on open-source patterns (CHESS!!.lua, Robly Chess Bot)
 -- ============================================================
-print("[Chess v9] START")
+print("[Chess v10] START")
 
 local player = game:GetService("Players").LocalPlayer
 local parentGui = player:WaitForChild("PlayerGui")
@@ -10,7 +11,6 @@ pcall(function()
     if old then old:Destroy() end
 end)
 
--- Board state
 local board = {}
 for i = 1, 64 do board[i] = "" end
 local sideToMove = "w"
@@ -18,25 +18,22 @@ local castling = { wK = true, wQ = true, bK = true, bQ = true }
 local enPassant = nil
 local FILES = "abcdefgh"
 
--- Player side: engine only calculates for this side
+-- Which side the player is (engine only calculates for this side)
 local playerSide = "w"  -- change to "b" if you play Black
 
--- Piece display mode: "unicode" or "image"
+-- Piece display: "unicode" (with variation selector) or "image"
 local PIECE_MODE = "unicode"
 
--- Unicode pieces
+-- Unicode pieces with Variation Selector 16 (forces emoji display)
 local UNICODE = {
-    wp = "♙", wn = "♘", wb = "♗", wr = "♖", wq = "♕", wk = "♔",
-    bp = "♟", bn = "♞", bb = "♝", br = "♜", bq = "♛", bk = "♚",
+    wp = "♙️", wn = "♘️", wb = "♗️", wr = "♖️", wq = "♕️", wk = "♔️",
+    bp = "♟️", bn = "♞️", bb = "♝️", br = "♜️", bq = "♛️", bk = "♚️",
 }
 
--- Image asset IDs (replace with real Roblox chess piece decals if needed)
--- These are placeholder IDs - you can replace with actual chess piece images
-local PIECE_IMAGES = {
-    wp = "rbxassetid://0", wn = "rbxassetid://0", wb = "rbxassetid://0",
-    wr = "rbxassetid://0", wq = "rbxassetid://0", wk = "rbxassetid://0",
-    bp = "rbxassetid://0", bn = "rbxassetid://0", bb = "rbxassetid://0",
-    br = "rbxassetid://0", bq = "rbxassetid://0", bk = "rbxassetid://0",
+-- Image IDs (fill with real rbxassetid if you prefer images)
+local IMAGE_IDS = {
+    wp = "", wn = "", wb = "", wr = "", wq = "", wk = "",
+    bp = "", bn = "", bb = "", br = "", bq = "", bk = "",
 }
 
 local function idx(f, r) return r * 8 + f + 1 end
@@ -83,7 +80,7 @@ local function setupFromFEN(fen)
     end
 end
 setupFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-print("[Chess v9] State ready, playerSide=" .. playerSide)
+print("[Chess v10] State ready, playerSide=" .. playerSide)
 function isSquareAttacked(b, f, r, attackerColor)
     for _, d in ipairs({{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}) do
         local tf, tr = f + d[1], r + d[2]
@@ -306,13 +303,12 @@ function applyMove(b, m, castlingTbl, epTbl)
     castlingTbl.bK, castlingTbl.bQ = nc.bK, nc.bQ
     enPassant = nep
 end
-print("[Chess v9] Rules ready")
+print("[Chess v10] Rules ready")
 -- ============================================================
--- Engine: Negamax + Alpha-Beta + Quiescence + PST + MVV-LVA
+-- Engine: Negamax + Alpha-Beta + Quiescence + Killer Moves + PST
 -- ============================================================
 local VALUES = { p=100, n=320, b=330, r=500, q=900, k=0 }
 
--- Piece-Square Tables (from white's perspective, rank 8 at top)
 local PST = {
     p = {
         0,0,0,0,0,0,0,0,
@@ -400,26 +396,36 @@ function evaluate(b)
     return score
 end
 
--- Move ordering: MVV-LVA (Most Valuable Victim - Least Valuable Attacker)
-local function orderMoves(b, moves)
+-- Killer moves table: killers[depth] = {move1, move2}
+local killers = {}
+
+local function orderMoves(b, moves, depth)
+    local k = killers[depth]
     table.sort(moves, function(a, c)
+        -- Killer moves first
+        if k then
+            local ak = (k[1] and k[1].from == a.from and k[1].to == a.to) or
+                       (k[2] and k[2].from == a.from and k[2].to == a.to)
+            local ck = (k[1] and k[1].from == c.from and k[1].to == c.to) or
+                       (k[2] and k[2].from == c.from and k[2].to == c.to)
+            if ak and not ck then return true end
+            if ck and not ak then return false end
+        end
+        -- Captures by MVV-LVA
         local va = 0
         local vc = 0
         if b[a.to] ~= "" then
-            va = (VALUES[pieceType(b[a.to])] or 0) * 10
-            va = va - (VALUES[pieceType(b[a.from])] or 0)
+            va = (VALUES[pieceType(b[a.to])] or 0) * 10 - (VALUES[pieceType(b[a.from])] or 0)
         end
         if b[c.to] ~= "" then
-            vc = (VALUES[pieceType(b[c.to])] or 0) * 10
-            vc = vc - (VALUES[pieceType(b[c.from])] or 0)
+            vc = (VALUES[pieceType(b[c.to])] or 0) * 10 - (VALUES[pieceType(b[c.from])] or 0)
         end
         return va > vc
     end)
     return moves
 end
 
--- Quiescence search: only captures, avoids horizon effect
-local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
+local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl, depth)
     local standPat = evaluate(b)
     if maximizing then
         if standPat >= beta then return beta end
@@ -434,10 +440,10 @@ local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
     for _, m in ipairs(moves) do
         if b[m.to] ~= "" then table.insert(captures, m) end
     end
-    orderMoves(b, captures)
+    orderMoves(b, captures, depth)
     for _, m in ipairs(captures) do
         local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
-        local v = quiescence(nb, alpha, beta, not maximizing, nc, nep)
+        local v = quiescence(nb, alpha, beta, not maximizing, nc, nep, depth + 1)
         if maximizing then
             if v >= beta then return beta end
             if v > alpha then alpha = v end
@@ -449,39 +455,49 @@ local function quiescence(b, alpha, beta, maximizing, castlingTbl, epTbl)
     return maximizing and alpha or beta
 end
 
--- Negamax: simpler and faster than minimax
 function negamax(b, depth, alpha, beta, color, castlingTbl, epTbl)
     if depth == 0 then
-        return quiescence(b, alpha, beta, color == "w", castlingTbl, epTbl)
+        return quiescence(b, alpha, beta, color == "w", castlingTbl, epTbl, 0)
     end
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then
         if inCheck(b, color) then return -100000 end
         return 0
     end
-    orderMoves(b, moves)
+    orderMoves(b, moves, depth)
     local best = -math.huge
+    local bestMove = nil
     for _, m in ipairs(moves) do
         local nb, nc, nep = makeMove(b, m, castlingTbl, epTbl)
         local v = -negamax(nb, depth-1, -beta, -alpha, (color=="w") and "b" or "w", nc, nep)
-        if v > best then best = v end
+        if v > best then
+            best = v
+            bestMove = m
+        end
         if best > alpha then alpha = best end
-        if beta <= alpha then break end
+        if beta <= alpha then
+            -- Store killer move
+            killers[depth] = killers[depth] or {}
+            if not killers[depth][1] or killers[depth][1].from ~= m.from or killers[depth][1].to ~= m.to then
+                killers[depth][2] = killers[depth][1]
+                killers[depth][1] = m
+            end
+            break
+        end
     end
     return best
 end
 
--- Iterative deepening with time limit
-local SEARCH_DEPTH = 3
-local TIME_LIMIT = 1.5  -- seconds
+local SEARCH_DEPTH = 4
+local TIME_LIMIT = 2.0  -- seconds
 
 function findBestMove(b, color, castlingTbl, epTbl)
     local moves = generateLegalMoves(b, color, castlingTbl, epTbl)
     if #moves == 0 then return nil end
-    orderMoves(b, moves)
+    orderMoves(b, moves, 0)
     local bestMove, bestVal = nil, -math.huge
     local start = os.clock()
-    -- Iterative deepening: depth 1, 2, 3... up to SEARCH_DEPTH
+    killers = {}
     for d = 1, SEARCH_DEPTH do
         local localBest, localVal = nil, -math.huge
         for _, m in ipairs(moves) do
@@ -495,10 +511,7 @@ function findBestMove(b, color, castlingTbl, epTbl)
     end
     return bestMove, bestVal
 end
-print("[Chess v9] Engine ready (negamax, depth=" .. SEARCH_DEPTH .. ", time limit=" .. TIME_LIMIT .. "s)")
--- ============================================================
--- GUI
--- ============================================================
+print("[Chess v10] Engine ready (negamax, depth=" .. SEARCH_DEPTH .. ", time limit=" .. TIME_LIMIT .. "s)")
 local gui = Instance.new("ScreenGui")
 gui.Name = "DeltaChessHelper"
 gui.ResetOnSpawn = false
@@ -542,7 +555,7 @@ fs.Color = Color3.fromRGB(80, 80, 100); fs.Thickness = 1.5; fs.Parent = boardFra
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -90, 0, 30)
 title.Position = UDim2.new(0, 12, 0, 6)
-title.Text = "Chess Helper v9"
+title.Text = "Chess Helper v10"
 title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
@@ -625,10 +638,7 @@ clearArrowBtn.BorderSizePixel = 0
 clearArrowBtn.Active = true
 clearArrowBtn.Parent = boardFrame
 Instance.new("UICorner", clearArrowBtn).CornerRadius = UDim.new(0, 6)
-print("[Chess v9] GUI built")
--- ============================================================
--- Pieces + board cells + arrow + handlers
--- ============================================================
+print("[Chess v10] GUI built")
 local buttons = {}
 local selectedSquare = nil
 local highlightMoves = {}
@@ -641,8 +651,7 @@ function renderBoard()
             if PIECE_MODE == "unicode" then
                 btn.Text = piece ~= "" and UNICODE[piece] or ""
             else
-                -- Image mode: use Text as fallback, ImageLabel would be separate
-                btn.Text = piece ~= "" and UNICODE[piece] or ""
+                btn.Text = piece ~= "" and UNICODE[piece] or ""  -- fallback
             end
             if selectedSquare == i then
                 btn.BackgroundColor3 = Color3.fromRGB(100, 160, 255)
@@ -817,4 +826,4 @@ clearArrowBtn.Activated:Connect(function() clearArrow() end)
 
 renderBoard()
 suggestLabel.Text = "Select a piece, then a target..."
-print("[Chess v9] LOADED! Tap ♞ CHESS button. Player side: " .. playerSide)
+print("[Chess v10] LOADED! Tap ♞ CHESS button. Player side: " .. playerSide)
