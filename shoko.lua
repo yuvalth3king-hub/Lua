@@ -1,8 +1,8 @@
 -- ============================================================
--- Chess Helper v4 | Mobile-friendly | Delta Executor
+-- Chess Helper v5 | Mobile fix | Delta Executor
 -- ============================================================
 
-print("[Chess] START")
+print("[Chess] START v5")
 
 local player = game:GetService("Players").LocalPlayer
 local UserInputService = game:GetService("UserInputService")
@@ -14,8 +14,13 @@ do
         test.Parent = game:GetService("CoreGui")
         test:Destroy()
     end)
-    if ok then parentGui = game:GetService("CoreGui")
-    else parentGui = player:WaitForChild("PlayerGui") end
+    if ok then
+        parentGui = game:GetService("CoreGui")
+        print("[Chess] Using CoreGui")
+    else
+        parentGui = player:WaitForChild("PlayerGui")
+        print("[Chess] Using PlayerGui")
+    end
 end
 pcall(function()
     local old = parentGui:FindFirstChild("DeltaChessHelper")
@@ -387,12 +392,13 @@ end
 
 print("[Chess] Logic ready")
 -- ============================================================
--- GUI (mobile-friendly)
+-- GUI (mobile-friendly, top DisplayOrder)
 -- ============================================================
 local gui = Instance.new("ScreenGui")
 gui.Name = "DeltaChessHelper"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = parentGui
 
@@ -400,7 +406,7 @@ local CELL = 40
 local BOARD_SIZE = CELL * 8
 
 -- ============================================================
--- Mobile drag helper
+-- Mobile drag helper (works on touch + mouse)
 -- ============================================================
 local function makeDraggable(frame, dragHandle)
     dragHandle = dragHandle or frame
@@ -435,14 +441,14 @@ local function makeDraggable(frame, dragHandle)
 end
 
 -- ============================================================
--- Logo button (big, mobile-friendly)
+-- Open button (big, obvious text)
 -- ============================================================
 local logoBtn = Instance.new("TextButton")
 logoBtn.Name = "LogoBtn"
-logoBtn.Size = UDim2.new(0, 70, 0, 70)
+logoBtn.Size = UDim2.new(0, 110, 0, 60)
 logoBtn.Position = UDim2.new(0, 20, 0, 80)
-logoBtn.Text = "N"
-logoBtn.TextSize = 32
+logoBtn.Text = "CHESS"
+logoBtn.TextSize = 20
 logoBtn.Font = Enum.Font.GothamBold
 logoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 logoBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
@@ -452,7 +458,7 @@ logoBtn.Selectable = true
 logoBtn.AutoButtonColor = true
 logoBtn.ZIndex = 100
 logoBtn.Parent = gui
-Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
+Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(0, 12)
 local ls = Instance.new("UIStroke")
 ls.Color = Color3.fromRGB(120, 180, 255)
 ls.Thickness = 3
@@ -477,7 +483,6 @@ fs.Color = Color3.fromRGB(80, 80, 100)
 fs.Thickness = 1.5
 fs.Parent = boardFrame
 
--- Title (drag handle)
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -90, 0, 30)
 title.Position = UDim2.new(0, 12, 0, 6)
@@ -489,7 +494,6 @@ title.TextSize = 18
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = boardFrame
 
--- Close button (mobile-friendly)
 local closeBtn = Instance.new("TextButton")
 closeBtn.Size = UDim2.new(0, 36, 0, 36)
 closeBtn.Position = UDim2.new(1, -44, 0, 3)
@@ -504,7 +508,6 @@ closeBtn.ZIndex = 20
 closeBtn.Parent = boardFrame
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
--- Board holder
 local boardHolder = Instance.new("Frame")
 boardHolder.Size = UDim2.new(0, BOARD_SIZE, 0, BOARD_SIZE)
 boardHolder.Position = UDim2.new(0, 20, 0, 44)
@@ -663,6 +666,23 @@ local function handleSquareClick(i)
     end
 end
 
+-- Helper: attach tap handler using InputBegan (works on touch + mouse)
+local function attachTap(btn, callback)
+    btn.Active = true
+    local lastTouch = 0
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch then
+            local now = tick()
+            if now - lastTouch > 0.1 then
+                lastTouch = now
+                callback()
+            end
+        elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+            callback()
+        end
+    end)
+end
+
 for rank = 0, 7 do
     for file = 0, 7 do
         local btn = Instance.new("TextButton")
@@ -688,8 +708,7 @@ for rank = 0, 7 do
         tstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.TextColorContext
         tstroke.Parent = btn
 
-        -- Activated works on both mouse and touch
-        btn.Activated:Connect(function()
+        attachTap(btn, function()
             handleSquareClick(i)
         end)
     end
@@ -771,14 +790,26 @@ function suggestBestMove()
     drawArrow(move.from, move.to)
 end
 
--- Logo toggle (Activated works on touch)
-logoBtn.Activated:Connect(function()
-    print("[Chess] Logo activated!")
+-- ============================================================
+-- Logo toggle - BOTH Activated and InputBegan for maximum reliability
+-- ============================================================
+local function toggleBoard()
+    print("[Chess] toggleBoard called")
     boardFrame.Visible = not boardFrame.Visible
-    if boardFrame.Visible then renderBoard() end
-end)
+    print("[Chess] Board visible = " .. tostring(boardFrame.Visible))
+    if boardFrame.Visible then
+        renderBoard()
+        boardFrame.ZIndex = 10
+    end
+end
+
+logoBtn.Activated:Connect(toggleBoard)
+attachTap(logoBtn, toggleBoard)
 
 closeBtn.Activated:Connect(function()
+    boardFrame.Visible = false
+end)
+attachTap(closeBtn, function()
     boardFrame.Visible = false
 end)
 
@@ -790,17 +821,27 @@ sideBtn.Activated:Connect(function()
     renderBoard()
     suggestBestMove()
 end)
+attachTap(sideBtn, function()
+    sideToMove = sideToMove == "w" and "b" or "w"
+    sideBtn.Text = (sideToMove == "w") and "Side: White" or "Side: Black"
+    selectedSquare = nil; highlightMoves = {}
+    clearArrow()
+    renderBoard()
+    suggestBestMove()
+end)
 
 clearArrowBtn.Activated:Connect(function()
     clearArrow()
 end)
+attachTap(clearArrowBtn, function()
+    clearArrow()
+end)
 
--- Keyboard shortcut "K" (PC only)
+-- Keyboard shortcut "K" (PC)
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.K then
-        boardFrame.Visible = not boardFrame.Visible
-        if boardFrame.Visible then renderBoard() end
+        toggleBoard()
     end
 end)
 
@@ -810,4 +851,5 @@ end)
 renderBoard()
 suggestLabel.Text = "Select a piece, then a target..."
 
-print("[Chess] LOADED SUCCESSFULLY (mobile v4)")
+print("[Chess] LOADED SUCCESSFULLY (v5 mobile)")
+print("[Chess] Tap the CHESS button (top-left) or press K")
