@@ -1,14 +1,28 @@
 -- Services
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
+local DataStoreService = game:GetService("DataStoreService")
+local locationDataStore = DataStoreService:GetDataStore("LocationDataStore")
 
 -- Variables
 local player = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
 local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
-local savedPosition1 = nil
-local savedPosition2 = nil
 local menuVisible = false
+
+-- Load saved locations
+local locations = {}
+local function loadLocations()
+    local success, result = pcall(function()
+        return locationDataStore:GetAsync("Locations")
+    end)
+    if success then
+        locations = result
+    else
+        warn("Failed to load locations from data store: " .. tostring(result))
+    end
+end
+loadLocations()
 
 -- Create ScreenGui
 local screenGui = Instance.new("ScreenGui")
@@ -36,57 +50,31 @@ titleLabel.TextColor3 = Color3.new(1, 1, 1)
 titleLabel.BackgroundTransparency = 1
 titleLabel.Parent = mainFrame
 
--- Create "Get Location 1" button
-local getLocationButton1 = Instance.new("TextButton")
-getLocationButton1.Size = UDim2.new(0.8, 0, 0.15, 0)
-getLocationButton1.Position = UDim2.new(0.1, 0, 0.15, 0)
-getLocationButton1.Text = "Get Location 1"
-getLocationButton1.Font = Enum.Font.Gotham
-getLocationButton1.TextSize = 14
-getLocationButton1.TextColor3 = Color3.new(1, 1, 1)
-getLocationButton1.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
-getLocationButton1.BackgroundTransparency = 0.5
-getLocationButton1.BorderSizePixel = 0
-getLocationButton1.Parent = mainFrame
+-- Create "Best Area" button
+local bestAreaButton = Instance.new("TextButton")
+bestAreaButton.Size = UDim2.new(0.8, 0, 0.15, 0)
+bestAreaButton.Position = UDim2.new(0.1, 0, 0.2, 0)
+bestAreaButton.Text = "Best Area"
+bestAreaButton.Font = Enum.Font.Gotham
+bestAreaButton.TextSize = 14
+bestAreaButton.TextColor3 = Color3.new(1, 1, 1)
+bestAreaButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
+bestAreaButton.BackgroundTransparency = 0.5
+bestAreaButton.BorderSizePixel = 0
+bestAreaButton.Parent = mainFrame
 
--- Create "Teleport 1" button
-local teleportButton1 = Instance.new("TextButton")
-teleportButton1.Size = UDim2.new(0.8, 0, 0.15, 0)
-teleportButton1.Position = UDim2.new(0.1, 0, 0.3, 0)
-teleportButton1.Text = "Teleport 1"
-teleportButton1.Font = Enum.Font.Gotham
-teleportButton1.TextSize = 14
-teleportButton1.TextColor3 = Color3.new(1, 1, 1)
-teleportButton1.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
-teleportButton1.BackgroundTransparency = 0.5
-teleportButton1.BorderSizePixel = 0
-teleportButton1.Parent = mainFrame
-
--- Create "Get Location 2" button
-local getLocationButton2 = Instance.new("TextButton")
-getLocationButton2.Size = UDim2.new(0.8, 0, 0.15, 0)
-getLocationButton2.Position = UDim2.new(0.1, 0, 0.45, 0)
-getLocationButton2.Text = "Get Location 2"
-getLocationButton2.Font = Enum.Font.Gotham
-getLocationButton2.TextSize = 14
-getLocationButton2.TextColor3 = Color3.new(1, 1, 1)
-getLocationButton2.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
-getLocationButton2.BackgroundTransparency = 0.5
-getLocationButton2.BorderSizePixel = 0
-getLocationButton2.Parent = mainFrame
-
--- Create "Teleport 2" button
-local teleportButton2 = Instance.new("TextButton")
-teleportButton2.Size = UDim2.new(0.8, 0, 0.15, 0)
-teleportButton2.Position = UDim2.new(0.1, 0, 0.6, 0)
-teleportButton2.Text = "Teleport 2"
-teleportButton2.Font = Enum.Font.Gotham
-teleportButton2.TextSize = 14
-teleportButton2.TextColor3 = Color3.new(1, 1, 1)
-teleportButton2.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
-teleportButton2.BackgroundTransparency = 0.5
-teleportButton2.BorderSizePixel = 0
-teleportButton2.Parent = mainFrame
+-- Create "Starting Line" button
+local startingLineButton = Instance.new("TextButton")
+startingLineButton.Size = UDim2.new(0.8, 0, 0.15, 0)
+startingLineButton.Position = UDim2.new(0.1, 0, 0.4, 0)
+startingLineButton.Text = "Starting Line"
+startingLineButton.Font = Enum.Font.Gotham
+startingLineButton.TextSize = 14
+startingLineButton.TextColor3 = Color3.new(1, 1, 1)
+startingLineButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
+startingLineButton.BackgroundTransparency = 0.5
+startingLineButton.BorderSizePixel = 0
+startingLineButton.Parent = mainFrame
 
 -- Create toggle button (outside of main frame)
 local toggleButton = Instance.new("TextButton")
@@ -101,35 +89,23 @@ toggleButton.BackgroundTransparency = 0.5
 toggleButton.BorderSizePixel = 0
 toggleButton.Parent = screenGui
 
--- Function to save character's position 1
-local function savePosition1()
-    savedPosition1 = humanoidRootPart.CFrame
-    print("Position 1 saved:", savedPosition1)
-end
-
--- Function to teleport character to saved position 1
-local function teleportToSavedPosition1()
-    if savedPosition1 then
-        humanoidRootPart.CFrame = savedPosition1
-        print("Teleported to saved position 1.")
+-- Function to teleport character to Best Area
+local function teleportToBestArea()
+    if locations["Best_Area_zone"] then
+        humanoidRootPart.CFrame = CFrame.new(locations["Best_Area_zone"].x, locations["Best_Area_zone"].y, locations["Best_Area_zone"].z)
+        print("Teleported to Best Area.")
     else
-        warn("No saved position 1.")
+        warn("No Best Area location saved.")
     end
 end
 
--- Function to save character's position 2
-local function savePosition2()
-    savedPosition2 = humanoidRootPart.CFrame
-    print("Position 2 saved:", savedPosition2)
-end
-
--- Function to teleport character to saved position 2
-local function teleportToSavedPosition2()
-    if savedPosition2 then
-        humanoidRootPart.CFrame = savedPosition2
-        print("Teleported to saved position 2.")
+-- Function to teleport character to Starting Line
+local function teleportToStartingLine()
+    if locations["Starting_Line"] then
+        humanoidRootPart.CFrame = CFrame.new(locations["Starting_Line"].x, locations["Starting_Line"].y, locations["Starting_Line"].z)
+        print("Teleported to Starting Line.")
     else
-        warn("No saved position 2.")
+        warn("No Starting Line location saved.")
     end
 end
 
@@ -140,10 +116,8 @@ local function toggleMenu()
 end
 
 -- Connect button clicks to functions
-getLocationButton1.MouseButton1Click:Connect(savePosition1)
-teleportButton1.MouseButton1Click:Connect(teleportToSavedPosition1)
-getLocationButton2.MouseButton1Click:Connect(savePosition2)
-teleportButton2.MouseButton1Click:Connect(teleportToSavedPosition2)
+bestAreaButton.MouseButton1Click:Connect(teleportToBestArea)
+startingLineButton.MouseButton1Click:Connect(teleportToStartingLine)
 toggleButton.MouseButton1Click:Connect(toggleMenu)
 
 -- Update character and humanoidRootPart variables if character respawns
