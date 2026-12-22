@@ -3,11 +3,13 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
 
 local player = Players.LocalPlayer
 
 -- === State ===
 local autoStealEnabled = false
+local eggBeingHeld = nil
 
 -- === Main GUI ===
 local gui = Instance.new("ScreenGui")
@@ -77,29 +79,58 @@ autoBtn.MouseButton1Click:Connect(function()
 end)
 
 -- Auto Steal Logic
-local function collectEggs()
+local function getClosestEgg()
     local character = player.Character
     if character then
         local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
         if humanoidRootPart then
             local eggs = game.Workspace:FindFirstChild("Eggs")
             if eggs then
+                local closestEgg = nil
+                local closestDistance = math.huge
                 for _, egg in pairs(eggs:GetChildren()) do
                     if egg:IsA("BasePart") then
                         local distance = (humanoidRootPart.Position - egg.Position).Magnitude
-                        if distance < 10 then
-                            -- Simulate collecting the egg
-                            ReplicatedStorage:WaitForChild("CollectEgg"):FireServer(egg)
+                        if distance < closestDistance then
+                            closestEgg = egg
+                            closestDistance = distance
                         end
                     end
                 end
+                return closestEgg
             end
+        end
+    end
+    return nil
+end
+
+local function holdEggButton(egg)
+    if egg then
+        local eggButton = egg:FindFirstChild("Button") or egg
+        if eggButton then
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton1(Vector2.new(eggButton.Position.X, eggButton.Position.Y))
+            eggBeingHeld = egg
         end
     end
 end
 
-while wait(0.5) do
+local function releaseEggButton()
+    if eggBeingHeld then
+        VirtualUser:ReleaseController()
+        eggBeingHeld = nil
+    end
+end
+
+while wait(0.1) do
     if autoStealEnabled then
-        collectEggs()
+        local closestEgg = getClosestEgg()
+        if closestEgg then
+            holdEggButton(closestEgg)
+        else
+            releaseEggButton()
+        end
+    else
+        releaseEggButton()
     end
 end
