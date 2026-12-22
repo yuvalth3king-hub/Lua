@@ -15,7 +15,7 @@ mainFrame.Visible = false
 
 local toggleButton = Instance.new("TextButton")
 toggleButton.Size = UDim2.new(0.1, 0, 0.05, 0)
-toggleButton.Position = UDim2.new(0.01, 0, 0.01, 0)
+toggleButton.Position = UDim2.new(0.45, 0, 0.9, 0) -- updated position
 toggleButton.Text = "Menu"
 toggleButton.Font = Enum.Font.Gotham
 toggleButton.TextSize = 18
