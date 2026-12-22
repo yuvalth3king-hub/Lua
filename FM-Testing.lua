@@ -222,5 +222,4 @@ autoBtn.MouseButton1Click:Connect(function()
         end)
     else
         autoBtn.Text = "Auto Steal: OFF"
-    end
-  end
+        end
