@@ -36,9 +36,7 @@ local dragOffset = Vector2.new(0, 0)
 toggleButton.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 then
         dragging = true
-        local mousePos = game:GetService("UserInputService"):GetMouseLocation()
-        local buttonPos = toggleButton.Position
-        dragOffset = Vector2.new(mousePos.X - buttonPos.X.Offset, mousePos.Y - buttonPos.Y.Offset)
+        dragOffset = Vector2.new(input.Position.X - toggleButton.Position.X.Offset, input.Position.Y - toggleButton.Position.Y.Offset)
     end
 end)
 
@@ -49,7 +47,7 @@ toggleButton.InputEnded:Connect(function(input)
 end)
 
 game:GetService("UserInputService").InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseMovement and dragging then
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
         local mousePos = input.Position
         toggleButton.Position = UDim2.new(0, mousePos.X - dragOffset.X, 0, mousePos.Y - dragOffset.Y)
     end
@@ -102,9 +100,13 @@ local locations = {
 }
 
 bestAreaButton.MouseButton1Click:Connect(function()
-    game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(locations["Best_Area_zone"].x, locations["Best_Area_zone"].y, locations["Best_Area_zone"].z)
+    if game.Players.LocalPlayer.Character and game.Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(locations["Best_Area_zone"].x, locations["Best_Area_zone"].y, locations["Best_Area_zone"].z)
+    end
 end)
 
 startingLineButton.MouseButton1Click:Connect(function()
-    game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(locations["Starting_Line"].x, locations["Starting_Line"].y, locations["Starting_Line"].z)
+    if game.Players.LocalPlayer.Character and game.Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(locations["Starting_Line"].x, locations["Starting_Line"].y, locations["Starting_Line"].z)
+    end
 end)
