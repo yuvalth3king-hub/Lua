@@ -80,7 +80,7 @@ startingLineButton.Parent = mainFrame
 -- Create toggle button (outside of main frame)
 local toggleButton = Instance.new("TextButton")
 toggleButton.Size = UDim2.new(0.2, 0, 0.1, 0)
-toggleButton.Position = UDim2.new(0.4, 0, 0.9, 0)
+toggleButton.Position = UDim2.new(0.01, 0, 0.01, 0)
 toggleButton.Text = "Hide"
 toggleButton.Font = Enum.Font.Gotham
 toggleButton.TextSize = 18
@@ -114,7 +114,7 @@ end
 local function toggleMenu()
     menuVisible = not menuVisible
     mainFrame.Visible = menuVisible
-    toggleButton.Text = menuVisible and "Hide" or "Show"
+    toggleButton.Text = menuVisible and "Hide" or "Menu"
 end
 
 -- Connect button clicks to functions
