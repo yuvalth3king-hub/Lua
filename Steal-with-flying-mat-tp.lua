@@ -14,16 +14,46 @@ mainFrame.Parent = screenGui
 mainFrame.Visible = false
 
 local toggleButton = Instance.new("TextButton")
-toggleButton.Size = UDim2.new(0.1, 0, 0.05, 0)
-toggleButton.Position = UDim2.new(0.45, 0, 0.9, 0) -- updated position
+toggleButton.Size = UDim2.new(0, 50, 0, 50)
+toggleButton.Position = UDim2.new(0.9, -25, 0.9, -25)
 toggleButton.Text = "Menu"
 toggleButton.Font = Enum.Font.Gotham
-toggleButton.TextSize = 18
+toggleButton.TextSize = 14
 toggleButton.TextColor3 = Color3.new(1, 1, 1)
 toggleButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
 toggleButton.BackgroundTransparency = 0.5
 toggleButton.BorderSizePixel = 0
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = toggleButton
+
 toggleButton.Parent = screenGui
+
+local dragging = false
+local dragOffset = Vector2.new(0, 0)
+
+toggleButton.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        local mousePos = game:GetService("UserInputService"):GetMouseLocation()
+        local buttonPos = toggleButton.Position
+        dragOffset = Vector2.new(mousePos.X - buttonPos.X.Offset, mousePos.Y - buttonPos.Y.Offset)
+    end
+end)
+
+toggleButton.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
+end)
+
+game:GetService("UserInputService").InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement and dragging then
+        local mousePos = input.Position
+        toggleButton.Position = UDim2.new(0, mousePos.X - dragOffset.X, 0, mousePos.Y - dragOffset.Y)
+    end
+end)
 
 local function toggleMenu()
     mainFrame.Visible = not mainFrame.Visible
