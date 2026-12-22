@@ -17,7 +17,7 @@ local function loadLocations()
         return locationDataStore:GetAsync("Locations")
     end)
     if success then
-        locations = result
+        locations = result or {}
     else
         warn("Failed to load locations from data store: " .. tostring(result))
     end
@@ -28,11 +28,12 @@ loadLocations()
 local screenGui = Instance.new("ScreenGui")
 screenGui.Parent = player.PlayerGui
 screenGui.IgnoreGuiInset = true
+screenGui.ResetOnSpawn = false
 
 -- Create main frame
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0.25, 0, 0.5, 0)
-mainFrame.Position = UDim2.new(0.375, 0, 0.25, 0)
+mainFrame.Size = UDim2.new(0.5, 0, 0.3, 0)
+mainFrame.Position = UDim2.new(0.25, 0, 0.35, 0)
 mainFrame.BackgroundColor3 = Color3.new(0.15, 0.15, 0.15)
 mainFrame.BackgroundTransparency = 0.1
 mainFrame.BorderSizePixel = 0
@@ -41,7 +42,7 @@ mainFrame.Parent = screenGui
 
 -- Create title label
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, 0, 0.1, 0)
+titleLabel.Size = UDim2.new(1, 0, 0.2, 0)
 titleLabel.Position = UDim2.new(0, 0, 0, 0)
 titleLabel.Text = "Delta TP"
 titleLabel.Font = Enum.Font.GothamBold
@@ -52,11 +53,11 @@ titleLabel.Parent = mainFrame
 
 -- Create "Best Area" button
 local bestAreaButton = Instance.new("TextButton")
-bestAreaButton.Size = UDim2.new(0.8, 0, 0.15, 0)
-bestAreaButton.Position = UDim2.new(0.1, 0, 0.2, 0)
+bestAreaButton.Size = UDim2.new(0.8, 0, 0.3, 0)
+bestAreaButton.Position = UDim2.new(0.1, 0, 0.3, 0)
 bestAreaButton.Text = "Best Area"
 bestAreaButton.Font = Enum.Font.Gotham
-bestAreaButton.TextSize = 14
+bestAreaButton.TextSize = 16
 bestAreaButton.TextColor3 = Color3.new(1, 1, 1)
 bestAreaButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
 bestAreaButton.BackgroundTransparency = 0.5
@@ -65,11 +66,11 @@ bestAreaButton.Parent = mainFrame
 
 -- Create "Starting Line" button
 local startingLineButton = Instance.new("TextButton")
-startingLineButton.Size = UDim2.new(0.8, 0, 0.15, 0)
-startingLineButton.Position = UDim2.new(0.1, 0, 0.4, 0)
+startingLineButton.Size = UDim2.new(0.8, 0, 0.3, 0)
+startingLineButton.Position = UDim2.new(0.1, 0, 0.65, 0)
 startingLineButton.Text = "Starting Line"
 startingLineButton.Font = Enum.Font.Gotham
-startingLineButton.TextSize = 14
+startingLineButton.TextSize = 16
 startingLineButton.TextColor3 = Color3.new(1, 1, 1)
 startingLineButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
 startingLineButton.BackgroundTransparency = 0.5
@@ -78,11 +79,11 @@ startingLineButton.Parent = mainFrame
 
 -- Create toggle button (outside of main frame)
 local toggleButton = Instance.new("TextButton")
-toggleButton.Size = UDim2.new(0.1, 0, 0.05, 0)
-toggleButton.Position = UDim2.new(0.45, 0, 0.95, 0)
+toggleButton.Size = UDim2.new(0.15, 0, 0.1, 0)
+toggleButton.Position = UDim2.new(0.425, 0, 0.85, 0)
 toggleButton.Text = "TP"
 toggleButton.Font = Enum.Font.Gotham
-toggleButton.TextSize = 12
+toggleButton.TextSize = 16
 toggleButton.TextColor3 = Color3.new(1, 1, 1)
 toggleButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
 toggleButton.BackgroundTransparency = 0.5
@@ -126,5 +127,5 @@ player.CharacterAdded:Connect(function(newCharacter)
     humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 end)
 
--- Hide menu initially
-mainFrame.Visible = false
+-- Show menu initially
+mainFrame.Visible = true
