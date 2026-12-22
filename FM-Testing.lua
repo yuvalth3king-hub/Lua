@@ -223,3 +223,26 @@ autoBtn.MouseButton1Click:Connect(function()
     else
         autoBtn.Text = "Auto Steal: OFF"
         end
+        -- === Toggle Button ===
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0, 40, 0, 40)
+toggleBtn.Position = UDim2.new(0, 10, 0, 10)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+toggleBtn.Text = "🥚"
+toggleBtn.TextColor3 = Color3.fromRGB(230, 230, 240)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 20
+toggleBtn.AutoButtonColor = false
+toggleBtn.Parent = gui
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 8)
+toggleCorner.Parent = toggleBtn
+
+local isOpen = false
+toggleBtn.MouseButton1Click:Connect(function()
+    isOpen = not isOpen
+    main.Visible = isOpen
+end)
+
+main.Visible = false
