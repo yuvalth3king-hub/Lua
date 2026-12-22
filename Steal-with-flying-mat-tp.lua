@@ -7,6 +7,7 @@ local player = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
 local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 local savedPosition = nil
+local menuVisible = false
 
 -- Create ScreenGui
 local screenGui = Instance.new("ScreenGui")
@@ -15,57 +16,63 @@ screenGui.IgnoreGuiInset = true
 
 -- Create main frame
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0.3, 0, 0.4, 0)
-mainFrame.Position = UDim2.new(0.35, 0, 0.3, 0)
-mainFrame.BackgroundColor3 = Color3.new(0.1, 0.1, 0.1)
-mainFrame.BackgroundTransparency = 0.2
-mainFrame.BorderSizePixel = 2
-mainFrame.BorderColor3 = Color3.new(1, 0, 0)
+mainFrame.Size = UDim2.new(0.25, 0, 0.35, 0)
+mainFrame.Position = UDim2.new(0.375, 0, 0.325, 0)
+mainFrame.BackgroundColor3 = Color3.new(0.15, 0.15, 0.15)
+mainFrame.BackgroundTransparency = 0.1
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
 mainFrame.Parent = screenGui
 
 -- Create title label
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, 0, 0.2, 0)
+titleLabel.Size = UDim2.new(1, 0, 0.15, 0)
 titleLabel.Position = UDim2.new(0, 0, 0, 0)
 titleLabel.Text = "Delta TP"
 titleLabel.Font = Enum.Font.GothamBold
-titleLabel.TextSize = 20
-titleLabel.TextColor3 = Color3.new(1, 0, 0)
+titleLabel.TextSize = 18
+titleLabel.TextColor3 = Color3.new(1, 1, 1)
 titleLabel.BackgroundTransparency = 1
 titleLabel.Parent = mainFrame
 
 -- Create "Get Location" button
 local getLocationButton = Instance.new("TextButton")
 getLocationButton.Size = UDim2.new(0.8, 0, 0.2, 0)
-getLocationButton.Position = UDim2.new(0.1, 0, 0.25, 0)
+getLocationButton.Position = UDim2.new(0.1, 0, 0.2, 0)
 getLocationButton.Text = "Get Location"
 getLocationButton.Font = Enum.Font.Gotham
-getLocationButton.TextSize = 16
+getLocationButton.TextSize = 14
 getLocationButton.TextColor3 = Color3.new(1, 1, 1)
-getLocationButton.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+getLocationButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
+getLocationButton.BackgroundTransparency = 0.5
+getLocationButton.BorderSizePixel = 0
 getLocationButton.Parent = mainFrame
 
 -- Create "Teleport" button
 local teleportButton = Instance.new("TextButton")
 teleportButton.Size = UDim2.new(0.8, 0, 0.2, 0)
-teleportButton.Position = UDim2.new(0.1, 0, 0.5, 0)
+teleportButton.Position = UDim2.new(0.1, 0, 0.45, 0)
 teleportButton.Text = "Teleport"
 teleportButton.Font = Enum.Font.Gotham
-teleportButton.TextSize = 16
+teleportButton.TextSize = 14
 teleportButton.TextColor3 = Color3.new(1, 1, 1)
-teleportButton.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+teleportButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
+teleportButton.BackgroundTransparency = 0.5
+teleportButton.BorderSizePixel = 0
 teleportButton.Parent = mainFrame
 
--- Create toggle button
+-- Create toggle button (outside of main frame)
 local toggleButton = Instance.new("TextButton")
-toggleButton.Size = UDim2.new(0.2, 0, 0.15, 0)
-toggleButton.Position = UDim2.new(0.4, 0, 0.85, 0)
-toggleButton.Text = "Toggle"
+toggleButton.Size = UDim2.new(0.1, 0, 0.05, 0)
+toggleButton.Position = UDim2.new(0.45, 0, 0.95, 0)
+toggleButton.Text = "TP"
 toggleButton.Font = Enum.Font.Gotham
-toggleButton.TextSize = 14
+toggleButton.TextSize = 12
 toggleButton.TextColor3 = Color3.new(1, 1, 1)
-toggleButton.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
-toggleButton.Parent = mainFrame
+toggleButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
+toggleButton.BackgroundTransparency = 0.5
+toggleButton.BorderSizePixel = 0
+toggleButton.Parent = screenGui
 
 -- Function to save character's position
 local function savePosition()
@@ -84,7 +91,6 @@ local function teleportToSavedPosition()
 end
 
 -- Function to toggle menu visibility
-local menuVisible = true
 local function toggleMenu()
     menuVisible = not menuVisible
     mainFrame.Visible = menuVisible
@@ -103,10 +109,3 @@ end)
 
 -- Hide menu initially
 mainFrame.Visible = false
-
--- Toggle menu with a keybind (e.g., semicolon)
-UserInputService.InputBegan:Connect(function(input)
-    if input.KeyCode == Enum.KeyCode.Semicolon then
-        toggleMenu()
-    end
-end)
