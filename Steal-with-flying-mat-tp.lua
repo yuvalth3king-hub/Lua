@@ -1,36 +1,8 @@
--- Services
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local DataStoreService = game:GetService("DataStoreService")
-local locationDataStore = DataStoreService:GetDataStore("LocationDataStore")
-
--- Variables
-local player = Players.LocalPlayer
-local character = player.Character or player.CharacterAdded:Wait()
-local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
-local menuVisible = true
-
--- Load saved locations
-local locations = {}
-local function loadLocations()
-    local success, result = pcall(function()
-        return locationDataStore:GetAsync("Locations")
-    end)
-    if success then
-        locations = result or {}
-    else
-        warn("Failed to load locations from data store: " .. tostring(result))
-    end
-end
-loadLocations()
-
--- Create ScreenGui
 local screenGui = Instance.new("ScreenGui")
-screenGui.Parent = player.PlayerGui
+screenGui.Parent = game.Players.LocalPlayer.PlayerGui
 screenGui.IgnoreGuiInset = true
 screenGui.ResetOnSpawn = false
 
--- Create main frame
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = UDim2.new(0.8, 0, 0.4, 0)
 mainFrame.Position = UDim2.new(0.1, 0, 0.3, 0)
@@ -39,8 +11,27 @@ mainFrame.BackgroundTransparency = 0.1
 mainFrame.BorderSizePixel = 0
 mainFrame.ClipsDescendants = true
 mainFrame.Parent = screenGui
+mainFrame.Visible = false
 
--- Create title label
+local toggleButton = Instance.new("TextButton")
+toggleButton.Size = UDim2.new(0.1, 0, 0.05, 0)
+toggleButton.Position = UDim2.new(0.01, 0, 0.01, 0)
+toggleButton.Text = "Menu"
+toggleButton.Font = Enum.Font.Gotham
+toggleButton.TextSize = 18
+toggleButton.TextColor3 = Color3.new(1, 1, 1)
+toggleButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
+toggleButton.BackgroundTransparency = 0.5
+toggleButton.BorderSizePixel = 0
+toggleButton.Parent = screenGui
+
+local function toggleMenu()
+    mainFrame.Visible = not mainFrame.Visible
+    toggleButton.Text = mainFrame.Visible and "Hide" or "Menu"
+end
+
+toggleButton.MouseButton1Click:Connect(toggleMenu)
+
 local titleLabel = Instance.new("TextLabel")
 titleLabel.Size = UDim2.new(1, 0, 0.2, 0)
 titleLabel.Position = UDim2.new(0, 0, 0, 0)
@@ -51,7 +42,6 @@ titleLabel.TextColor3 = Color3.new(1, 1, 1)
 titleLabel.BackgroundTransparency = 1
 titleLabel.Parent = mainFrame
 
--- Create "Best Area" button
 local bestAreaButton = Instance.new("TextButton")
 bestAreaButton.Size = UDim2.new(0.8, 0, 0.25, 0)
 bestAreaButton.Position = UDim2.new(0.1, 0, 0.3, 0)
@@ -64,7 +54,6 @@ bestAreaButton.BackgroundTransparency = 0.5
 bestAreaButton.BorderSizePixel = 0
 bestAreaButton.Parent = mainFrame
 
--- Create "Starting Line" button
 local startingLineButton = Instance.new("TextButton")
 startingLineButton.Size = UDim2.new(0.8, 0, 0.25, 0)
 startingLineButton.Position = UDim2.new(0.1, 0, 0.6, 0)
@@ -77,53 +66,15 @@ startingLineButton.BackgroundTransparency = 0.5
 startingLineButton.BorderSizePixel = 0
 startingLineButton.Parent = mainFrame
 
--- Create toggle button (outside of main frame)
-local toggleButton = Instance.new("TextButton")
-toggleButton.Size = UDim2.new(0.2, 0, 0.1, 0)
-toggleButton.Position = UDim2.new(0.01, 0, 0.01, 0)
-toggleButton.Text = "Hide"
-toggleButton.Font = Enum.Font.Gotham
-toggleButton.TextSize = 18
-toggleButton.TextColor3 = Color3.new(1, 1, 1)
-toggleButton.BackgroundColor3 = Color3.new(0.25, 0.25, 0.25)
-toggleButton.BackgroundTransparency = 0.5
-toggleButton.BorderSizePixel = 0
-toggleButton.Parent = screenGui
+local locations = {
+    ["Best_Area_zone"] = {x = 41.854583740234375, y = 59.887577056884766, z = 3238.38916015625},
+    ["Starting_Line"] = {x = -1.4255999326705933, y = 59.887569427490234, z = -672.6676635742188}
+}
 
--- Function to teleport character to Best Area
-local function teleportToBestArea()
-    if locations["Best_Area_zone"] then
-        humanoidRootPart.CFrame = CFrame.new(locations["Best_Area_zone"].x, locations["Best_Area_zone"].y, locations["Best_Area_zone"].z)
-        print("Teleported to Best Area.")
-    else
-        warn("No Best Area location saved.")
-    end
-end
+bestAreaButton.MouseButton1Click:Connect(function()
+    game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(locations["Best_Area_zone"].x, locations["Best_Area_zone"].y, locations["Best_Area_zone"].z)
+end)
 
--- Function to teleport character to Starting Line
-local function teleportToStartingLine()
-    if locations["Starting_Line"] then
-        humanoidRootPart.CFrame = CFrame.new(locations["Starting_Line"].x, locations["Starting_Line"].y, locations["Starting_Line"].z)
-        print("Teleported to Starting Line.")
-    else
-        warn("No Starting Line location saved.")
-    end
-end
-
--- Function to toggle menu visibility
-local function toggleMenu()
-    menuVisible = not menuVisible
-    mainFrame.Visible = menuVisible
-    toggleButton.Text = menuVisible and "Hide" or "Menu"
-end
-
--- Connect button clicks to functions
-bestAreaButton.MouseButton1Click:Connect(teleportToBestArea)
-startingLineButton.MouseButton1Click:Connect(teleportToStartingLine)
-toggleButton.MouseButton1Click:Connect(toggleMenu)
-
--- Update character and humanoidRootPart variables if character respawns
-player.CharacterAdded:Connect(function(newCharacter)
-    character = newCharacter
-    humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+startingLineButton.MouseButton1Click:Connect(function()
+    game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(locations["Starting_Line"].x, locations["Starting_Line"].y, locations["Starting_Line"].z)
 end)
