@@ -1,6 +1,7 @@
 -- ============================================================
--- ShokoEngine | FEN-driven engine + game's setArrow
--- FIXED: en passant bug, bot move validation, PST mirror
+-- ShokoEngine v2 | FEN-driven engine + game's setArrow
+-- FIXED: en passant, bot validation, PST mirror
+-- ADDED: Quiescence, Iterative Deepening, MVV-LVA, Killers
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -83,7 +84,7 @@ local function stateFromUcis(ucis)
         st.b[to] = piece
         st.b[from] = ""
 
-        -- FIX #1: en passant only when target square was EMPTY
+        -- en passant only when target square was EMPTY
         if pt == "P" and math.abs((to % 8) - (from % 8)) == 1 and captured == "" then
             local capSq = to + (color == "w" and 8 or -8)
             st.b[capSq] = ""
@@ -169,7 +170,7 @@ end
 print("[ShokoEngine] Part 1 ready")
 -- === END PART 1 ===
 -- ============================================================
--- Engine: Bot.analyse (game's own) + negamax fallback
+-- Piece values, PST, directions
 -- ============================================================
 local VALUES = { P=100, N=320, B=330, R=500, Q=900, K=0 }
 local PST = {
@@ -412,6 +413,11 @@ local function legalMoves(st)
     return out
 end
 
+print("[ShokoEngine] Part 2 ready")
+-- === END PART 2 ===
+-- ============================================================
+-- Evaluation
+-- ============================================================
 local function evaluate(st)
     local score, b = 0, st.b
     for i = 0, 63 do
@@ -419,7 +425,7 @@ local function evaluate(st)
         if p ~= "" then
             local w, u = isWhitePiece(p), p:upper()
             local tbl = PST[u]
-            -- FIX #3: PST tables are from white's perspective; mirror BLACK, not white
+            -- mirror BLACK, not white
             local idx = w and i or ((7 - math.floor(i / 8)) * 8 + (i % 8))
             local v = VALUES[u] + (tbl and tbl[idx] or 0)
             if w then score = score + v else score = score - v end
@@ -428,30 +434,128 @@ local function evaluate(st)
     return st.side == "w" and score or -score
 end
 
-local function search(st, depth, alpha, beta)
-    if depth == 0 then return evaluate(st) end
+-- ============================================================
+-- Quiescence Search: continue through capture sequences
+-- ============================================================
+local function quiescence(st, alpha, beta, depthLeft)
+    depthLeft = depthLeft or 4
+
+    local standPat = evaluate(st)
+    if standPat >= beta then return beta end
+    if standPat > alpha then alpha = standPat end
+    if depthLeft == 0 then return alpha end
+
     local moves = genPseudo(st)
-    table.sort(moves, function(a, b2)
-        local va = a.captured ~= "" and VALUES[a.captured:upper()] or 0
-        local vb = b2.captured ~= "" and VALUES[b2.captured:upper()] or 0
-        return va > vb
-    end)
-    local best, mySide = -math.huge, st.side
+    local captures = {}
     for _, m in ipairs(moves) do
+        if m.captured ~= "" or m.promo ~= "" then
+            table.insert(captures, m)
+        end
+    end
+
+    -- MVV-LVA: most valuable victim, least valuable attacker
+    table.sort(captures, function(a, b)
+        local va = a.captured ~= "" and VALUES[a.captured:upper()] or 0
+        local vb = b.captured ~= "" and VALUES[b.captured:upper()] or 0
+        if va ~= vb then return va > vb end
+        local aa = VALUES[(st.b[a.from] or "P"):upper()] or 0
+        local ab = VALUES[(st.b[b.from] or "P"):upper()] or 0
+        return aa < ab
+    end)
+
+    local mySide = st.side
+    for _, m in ipairs(captures) do
         local undo = makeMove(st, m)
         if not IsAttacked(st, findKing(st, mySide), st.side) then
-            local score = -search(st, depth - 1, -beta, -alpha)
+            local score = -quiescence(st, -beta, -alpha, depthLeft - 1)
             unmakeMove(st, m, undo)
-            if score > best then best = score end
+            if score >= beta then return beta end
             if score > alpha then alpha = score end
-            if alpha >= beta then break end
         else
             unmakeMove(st, m, undo)
         end
     end
+    return alpha
+end
+
+-- ============================================================
+-- Main search with killers + quiescence at leaves
+-- ============================================================
+local killers = {}
+
+local function sameMove(a, b)
+    return a and b and a.from == b.from and a.to == b.to and a.promo == b.promo
+end
+
+local function scoreMove(m, depth)
+    if m.captured ~= "" then
+        local victim = VALUES[m.captured:upper()] or 0
+        local attacker = VALUES[(st and "P" or "P")]
+        return 1000000 + victim * 10
+    end
+    if m.promo ~= "" then
+        return 900000 + (VALUES[m.promo:upper()] or 0)
+    end
+    local k = killers[depth]
+    if k then
+        if sameMove(m, k[1]) then return 800000 end
+        if sameMove(m, k[2]) then return 700000 end
+    end
+    if m.flags == "castle" then return 50000 end
+    return 0
+end
+
+local function search(st, depth, alpha, beta)
+    if depth == 0 then
+        return quiescence(st, alpha, beta, 4)
+    end
+
+    local moves = genPseudo(st)
+    table.sort(moves, function(a, b)
+        return scoreMove(a, depth) > scoreMove(b, depth)
+    end)
+
+    local best, mySide = -math.huge, st.side
+    local legalCount = 0
+
+    for _, m in ipairs(moves) do
+        local undo = makeMove(st, m)
+        if not IsAttacked(st, findKing(st, mySide), st.side) then
+            legalCount = legalCount + 1
+            local score = -search(st, depth - 1, -beta, -alpha)
+            unmakeMove(st, m, undo)
+            if score > best then best = score end
+            if score > alpha then alpha = score end
+            if alpha >= beta then
+                if m.captured == "" and m.promo == "" then
+                    local k = killers[depth] or { nil, nil }
+                    if not sameMove(k[1], m) then
+                        k[2] = k[1]
+                        k[1] = m
+                    end
+                    killers[depth] = k
+                end
+                break
+            end
+        else
+            unmakeMove(st, m, undo)
+        end
+    end
+
+    if legalCount == 0 then
+        if IsAttacked(st, findKing(st, mySide), st.side) then
+            return -100000 + (10 - depth)
+        else
+            return 0
+        end
+    end
+
     return best
 end
 
+-- ============================================================
+-- UCI parsing + getBestMove with Iterative Deepening
+-- ============================================================
 local function uciToMove(uci)
     local function parse(alg)
         local f = string.byte(alg, 1) - 96
@@ -466,11 +570,11 @@ local function uciToMove(uci)
     return { from = from, to = to, promo = promo or "", captured = "", flags = "" }
 end
 
-local function getBestMove(fen, movesTable, depth)
+local function getBestMove(fen, movesTable, maxDepth)
     local bestUci, score
 
     if Bot and type(Bot.analyse) == "function" then
-        local ok, res = pcall(Bot.analyse, fen, movesTable or {}, 1.0, depth or 3)
+        local ok, res = pcall(Bot.analyse, fen, movesTable or {}, 1.0, maxDepth or 3)
         if ok and res then
             bestUci = res.uci or res.move or res.best
             score = res.score or res.eval
@@ -485,7 +589,7 @@ local function getBestMove(fen, movesTable, depth)
         end
     end
 
-    -- FIX #2: validate Bot.analyse suggestion against legalMoves
+    -- Validate Bot.analyse suggestion
     if bestUci then
         local move = uciToMove(bestUci)
         if move then
@@ -504,23 +608,43 @@ local function getBestMove(fen, movesTable, depth)
         end
     end
 
-    -- Fallback: internal negamax
+    -- Fallback: internal iterative deepening
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     local moves = legalMoves(st)
     if #moves == 0 then return nil end
-    local best, bestScore = nil, -math.huge
-    for _, m in ipairs(moves) do
-        local undo = makeMove(st, m)
-        local s = -search(st, (depth or 3) - 1, -math.huge, math.huge)
-        unmakeMove(st, m, undo)
-        if s > bestScore then bestScore = s; best = m end
+
+    killers = {}
+    maxDepth = maxDepth or 4
+    local bestMove = moves[1]
+    local bestScore = -math.huge
+    local timeBudget = 2.0
+    local startTime = os.clock()
+
+    for depth = 1, maxDepth do
+        local depthBest, depthScore = nil, -math.huge
+        for _, m in ipairs(moves) do
+            local undo = makeMove(st, m)
+            local s = -search(st, depth - 1, -math.huge, math.huge)
+            unmakeMove(st, m, undo)
+            if s > depthScore then
+                depthScore = s
+                depthBest = m
+            end
+            if os.clock() - startTime > timeBudget then break end
+        end
+        if depthBest then
+            bestMove = depthBest
+            bestScore = depthScore
+        end
+        if os.clock() - startTime > timeBudget then break end
     end
-    return best, bestScore
+
+    return bestMove, bestScore
 end
 
-print("[ShokoEngine] Part 2 ready")
--- === END PART 2 ===
+print("[ShokoEngine] Part 3 ready")
+-- === END PART 3 ===
 -- ============================================================
 -- Arrow drawing (game's setArrow) + AutoPlay + GUI
 -- ============================================================
@@ -657,7 +781,6 @@ panel.Draggable = true
 panel.Parent = gui
 Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 14)
 
--- soft shadow
 local shadow = Instance.new("ImageLabel")
 shadow.Size = UDim2.new(1, 24, 1, 24)
 shadow.Position = UDim2.new(0, -12, 0, -6)
@@ -670,7 +793,6 @@ shadow.SliceCenter = Rect.new(24, 24, 276, 276)
 shadow.ZIndex = 0
 shadow.Parent = panel
 
--- title with gradient
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -20, 0, 26)
 title.Position = UDim2.new(0, 12, 0, 6)
@@ -689,7 +811,6 @@ grad.Color = ColorSequence.new({
 grad.Rotation = 15
 grad.Parent = title
 
--- thin divider
 local divider = Instance.new("Frame")
 divider.Size = UDim2.new(1, -24, 0, 1)
 divider.Position = UDim2.new(0, 12, 0, 34)
@@ -851,4 +972,4 @@ task.spawn(function()
 end)
 
 print("[ShokoEngine] LOADED! Panel top-left.")
--- === END PART 3 ===
+-- === END PART 4 ===
