@@ -1,7 +1,9 @@
 -- ============================================================
--- ShokoEngine v2 | FEN-driven engine + game's setArrow
+-- ShokoEngine v3 | FEN-driven engine + game's setArrow
 -- FIXED: en passant, bot validation, PST mirror
--- ADDED: Quiescence, Iterative Deepening, MVV-LVA, Killers
+-- ADDED: Quiescence, Iterative Deepening, MVV-LVA, Killers,
+--        Zobrist Hashing, Transposition Table, Repetition,
+--        Pawn Structure, Endgame Eval
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -167,6 +169,67 @@ local function getFen()
     return nil
 end
 
+-- ============================================================
+-- Zobrist Hashing (deterministic PRNG so hashes are stable)
+-- ============================================================
+math.randomseed(1234567)
+local ZOBRIST = {
+    pieces = {},       -- pieces[colorIdx][pieceType][square] = uint64
+    side = 0,
+    castling = {},     -- castling[key] for each of KQkq
+    ep = {},           -- ep[file] = uint64
+}
+
+local PIECE_TYPES = { "P", "N", "B", "R", "Q", "K" }
+for ci = 1, 2 do
+    ZOBRIST.pieces[ci] = {}
+    for pi, pt in ipairs(PIECE_TYPES) do
+        ZOBRIST.pieces[ci][pt] = {}
+        for s = 0, 63 do
+            ZOBRIST.pieces[ci][pt][s] = math.random(1, 0x7FFFFFFF)
+        end
+    end
+end
+ZOBRIST.side = math.random(1, 0x7FFFFFFF)
+for _, k in ipairs({"K","Q","k","q"}) do
+    ZOBRIST.castling[k] = math.random(1, 0x7FFFFFFF)
+end
+for f = 0, 7 do
+    ZOBRIST.ep[f] = math.random(1, 0x7FFFFFFF)
+end
+
+local function pieceTypeIdx(p)
+    local u = p:upper()
+    for i, pt in ipairs(PIECE_TYPES) do
+        if pt == u then return i end
+    end
+    return nil
+end
+
+-- Compute hash for a whole state (used at root only)
+local function computeHash(st)
+    local h = 0
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p ~= "" then
+            local ci = isWhitePiece(p) and 1 or 2
+            local pt = pieceTypeIdx(p)
+            if pt then h = h + ZOBRIST.pieces[ci][PIECE_TYPES[pt]][i] end
+        end
+    end
+    if st.side == "b" then h = h + ZOBRIST.side end
+    for k in pairs({"K","Q","k","q"}) do
+        local key = ({ "K","Q","k","q" })[k]
+        if st.castling:find(key, 1, true) then
+            h = h + ZOBRIST.castling[key]
+        end
+    end
+    if st.ep >= 0 then
+        h = h + ZOBRIST.ep[st.ep % 8]
+    end
+    return h
+end
+
 print("[ShokoEngine] Part 1 ready")
 -- === END PART 1 ===
 -- ============================================================
@@ -181,6 +244,7 @@ local PST = {
     Q = { -20,-10,-10,-5,-5,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,5,5,5,0,-10, -5,0,5,5,5,5,0,-5, 0,0,5,5,5,5,0,-5, -10,5,5,5,5,5,0,-10, -10,0,5,0,0,0,0,-10, -20,-10,-10,-5,-5,-10,-10,-20 },
     K = { -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20, 20,30,10,0,0,10,30,20 },
 }
+local KING_ENDGAME_PST = { -50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10,-20,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-30,0,0,0,0,-30,-30, -50,-30,-30,-30,-30,-30,-30,-50 }
 
 local KNIGHT_D = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
 local KING_D = { {1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1} }
@@ -355,31 +419,79 @@ local function genPseudo(st)
     return moves
 end
 
+-- makeMove now also updates st.hash incrementally
 local function makeMove(st, m)
     local b = st.b
-    local undo = { captured = b[m.to], cf = -1, castling = st.castling, ep = st.ep, moved = b[m.from] }
+    local undo = { captured = b[m.to], cf = -1, castling = st.castling, ep = st.ep, moved = b[m.from], hash = st.hash }
     local p = b[m.from]
+    local ci = isWhitePiece(p) and 1 or 2
+    local pt = pieceTypeIdx(p)
+
+    -- remove moving piece from `from`
+    if pt then st.hash = st.hash - ZOBRIST.pieces[ci][PIECE_TYPES[pt]][m.from] end
+    -- remove captured piece from `to` (if any)
+    if undo.captured ~= "" then
+        local cci = isWhitePiece(undo.captured) and 1 or 2
+        local cpt = pieceTypeIdx(undo.captured)
+        if cpt then st.hash = st.hash - ZOBRIST.pieces[cci][PIECE_TYPES[cpt]][m.to] end
+    end
+    -- en passant capture
     if m.flags == "ep" then
         local capSq = m.to + (st.side == "w" and 8 or -8)
         undo.captured = b[capSq]; undo.cf = capSq; b[capSq] = ""
+        local epPt = st.side == "w" and 2 or 1
+        st.hash = st.hash - ZOBRIST.pieces[epPt]["P"][capSq]
     end
-    b[m.to] = m.promo ~= "" and m.promo or p
+    -- place moving piece (or promoted)
+    local dest = m.promo ~= "" and m.promo or p
+    local dci = isWhitePiece(dest) and 1 or 2
+    local dpt = pieceTypeIdx(dest)
+    if dpt then st.hash = st.hash + ZOBRIST.pieces[dci][PIECE_TYPES[dpt]][m.to] end
+    b[m.to] = dest
     b[m.from] = ""
+
+    -- castling rook move
     if m.flags == "castle" then
-        if m.to == 62 then b[61] = b[63]; b[63] = ""
-        elseif m.to == 58 then b[59] = b[56]; b[56] = ""
-        elseif m.to == 6 then b[5] = b[7]; b[7] = ""
-        elseif m.to == 2 then b[3] = b[0]; b[0] = "" end
+        local rFrom, rTo
+        if m.to == 62 then rFrom, rTo = 63, 61
+        elseif m.to == 58 then rFrom, rTo = 56, 59
+        elseif m.to == 6 then rFrom, rTo = 7, 5
+        elseif m.to == 2 then rFrom, rTo = 0, 3 end
+        if rFrom then
+            local rook = b[rFrom]
+            local rci = isWhitePiece(rook) and 1 or 2
+            st.hash = st.hash - ZOBRIST.pieces[rci]["R"][rFrom] + ZOBRIST.pieces[rci]["R"][rTo]
+            b[rTo] = rook; b[rFrom] = ""
+        end
     end
+
+    -- update castling rights
     local c = st.castling
+    local oldC = c
     if p == "K" then c = c:gsub("K", ""):gsub("Q", "")
     elseif p == "k" then c = c:gsub("k", ""):gsub("q", "") end
     if m.from == 56 or m.to == 56 then c = c:gsub("Q", "") end
     if m.from == 63 or m.to == 63 then c = c:gsub("K", "") end
     if m.from == 0 or m.to == 0 then c = c:gsub("q", "") end
     if m.from == 7 or m.to == 7 then c = c:gsub("k", "") end
-    st.castling = c; st.ep = -1
-    if m.flags == "double" then st.ep = m.from + (st.side == "w" and -8 or 8) end
+    -- update hash for castling changes
+    for _, k in ipairs({"K","Q","k","q"}) do
+        if oldC:find(k, 1, true) and not c:find(k, 1, true) then
+            st.hash = st.hash - ZOBRIST.castling[k]
+        end
+    end
+    st.castling = c
+
+    -- update ep hash
+    if st.ep >= 0 then st.hash = st.hash - ZOBRIST.ep[st.ep % 8] end
+    st.ep = -1
+    if m.flags == "double" then
+        st.ep = m.from + (st.side == "w" and -8 or 8)
+        st.hash = st.hash + ZOBRIST.ep[st.ep % 8]
+    end
+
+    -- side to move
+    st.hash = st.hash + ZOBRIST.side
     st.side = enemySide(st.side)
     return undo
 end
@@ -387,6 +499,7 @@ end
 local function unmakeMove(st, m, undo)
     local b = st.b
     st.side = enemySide(st.side)
+    st.hash = undo.hash
     b[m.from] = undo.moved
     if undo.cf >= 0 then
         b[undo.cf] = undo.captured; b[m.to] = ""
@@ -416,30 +529,95 @@ end
 print("[ShokoEngine] Part 2 ready")
 -- === END PART 2 ===
 -- ============================================================
--- Evaluation
+-- Evaluation (with pawn structure + endgame)
 -- ============================================================
+local PAWN_ISOLATED_PENALTY = -12
+local PAWN_DOUBLED_PENALTY = -10
+local PAWN_CONNECTED_BONUS = 8
+
+local function isEndgame(st)
+    local total = 0
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p ~= "" then
+            local u = p:upper()
+            if u == "Q" then total = total + 9
+            elseif u == "R" then total = total + 5
+            elseif u == "B" or u == "N" then total = total + 3 end
+        end
+    end
+    return total <= 13  -- roughly < 2 queens + 2 rooks total
+end
+
+local function pawnStructureEval(st)
+    local score = 0
+    -- per file, count pawns of each side
+    local filesWhite = {0,0,0,0,0,0,0,0}
+    local filesBlack = {0,0,0,0,0,0,0,0}
+    local pawns = {}
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p == "P" then
+            filesWhite[i % 8] = filesWhite[i % 8] + 1
+            table.insert(pawns, {i = i, white = true, file = i % 8, rank = math.floor(i / 8)})
+        elseif p == "p" then
+            filesBlack[i % 8] = filesBlack[i % 8] + 1
+            table.insert(pawns, {i = i, white = false, file = i % 8, rank = math.floor(i / 8)})
+        end
+    end
+    -- doubled / isolated
+    for f = 0, 7 do
+        if filesWhite[f] > 1 then
+            score = score + PAWN_DOUBLED_PENALTY * (filesWhite[f] - 1)
+        end
+        if filesBlack[f] > 1 then
+            score = score - PAWN_DOUBLED_PENALTY * (filesBlack[f] - 1)
+        end
+        if filesWhite[f] > 0 and (f == 0 or filesWhite[f-1] == 0) and (f == 7 or filesWhite[f+1] == 0) then
+            score = score + PAWN_ISOLATED_PENALTY
+        end
+        if filesBlack[f] > 0 and (f == 0 or filesBlack[f-1] == 0) and (f == 7 or filesBlack[f+1] == 0) then
+            score = score - PAWN_ISOLATED_PENALTY
+        end
+    end
+    -- connected bonus (adjacent file + similar rank)
+    for i = 1, #pawns do
+        for j = i + 1, #pawns do
+            local a, b = pawns[i], pawns[j]
+            if a.white == b.white and math.abs(a.file - b.file) == 1 and math.abs(a.rank - b.rank) <= 1 then
+                score = score + (a.white and PAWN_CONNECTED_BONUS or -PAWN_CONNECTED_BONUS)
+            end
+        end
+    end
+    return score
+end
+
 local function evaluate(st)
     local score, b = 0, st.b
+    local endgame = isEndgame(st)
     for i = 0, 63 do
         local p = b[i]
         if p ~= "" then
             local w, u = isWhitePiece(p), p:upper()
             local tbl = PST[u]
+            if u == "K" and endgame then tbl = KING_ENDGAME_PST end
             -- mirror BLACK, not white
             local idx = w and i or ((7 - math.floor(i / 8)) * 8 + (i % 8))
             local v = VALUES[u] + (tbl and tbl[idx] or 0)
             if w then score = score + v else score = score - v end
         end
     end
+    -- pawn structure
+    local ps = pawnStructureEval(st)
+    score = score + (st.side == "w" and ps or -ps)
     return st.side == "w" and score or -score
 end
 
 -- ============================================================
--- Quiescence Search: continue through capture sequences
+-- Quiescence Search
 -- ============================================================
 local function quiescence(st, alpha, beta, depthLeft)
     depthLeft = depthLeft or 4
-
     local standPat = evaluate(st)
     if standPat >= beta then return beta end
     if standPat > alpha then alpha = standPat end
@@ -452,8 +630,6 @@ local function quiescence(st, alpha, beta, depthLeft)
             table.insert(captures, m)
         end
     end
-
-    -- MVV-LVA: most valuable victim, least valuable attacker
     table.sort(captures, function(a, b)
         local va = a.captured ~= "" and VALUES[a.captured:upper()] or 0
         local vb = b.captured ~= "" and VALUES[b.captured:upper()] or 0
@@ -479,9 +655,52 @@ local function quiescence(st, alpha, beta, depthLeft)
 end
 
 -- ============================================================
--- Main search with killers + quiescence at leaves
+-- Transposition Table (simple bounded table)
+-- ============================================================
+local TT_SIZE = 100000
+local TT = {}       -- hash -> { depth, score, flag, move }
+local TT_FLAG_EXACT = 1
+local TT_FLAG_LOWER = 2
+local TT_FLAG_UPPER = 3
+local ttCount = 0
+
+local function ttClear()
+    TT = {}
+    ttCount = 0
+end
+
+local function ttStore(hash, depth, score, flag, move)
+    if ttCount >= TT_SIZE then
+        -- simple eviction: clear half
+        local newTT = {}
+        local kept = 0
+        for k, v in pairs(TT) do
+            if kept % 2 == 0 then
+                newTT[k] = v
+                kept = kept + 1
+            end
+        end
+        TT = newTT
+        ttCount = kept
+    end
+    if TT[hash] == nil then ttCount = ttCount + 1 end
+    TT[hash] = { depth = depth, score = score, flag = flag, move = move }
+end
+
+local function ttProbe(hash, depth, alpha, beta)
+    local e = TT[hash]
+    if not e or e.depth < depth then return nil end
+    if e.flag == TT_FLAG_EXACT then return e.score end
+    if e.flag == TT_FLAG_LOWER and e.score >= beta then return e.score end
+    if e.flag == TT_FLAG_UPPER and e.score <= alpha then return e.score end
+    return nil
+end
+
+-- ============================================================
+-- Main search with killers + TT + quiescence
 -- ============================================================
 local killers = {}
+local history = {}  -- history[from][to] = score
 
 local function sameMove(a, b)
     return a and b and a.from == b.from and a.to == b.to and a.promo == b.promo
@@ -490,7 +709,6 @@ end
 local function scoreMove(m, depth)
     if m.captured ~= "" then
         local victim = VALUES[m.captured:upper()] or 0
-        local attacker = VALUES[(st and "P" or "P")]
         return 1000000 + victim * 10
     end
     if m.promo ~= "" then
@@ -502,10 +720,15 @@ local function scoreMove(m, depth)
         if sameMove(m, k[2]) then return 700000 end
     end
     if m.flags == "castle" then return 50000 end
-    return 0
+    local h = history[m.from] and history[m.from][m.to] or 0
+    return h
 end
 
 local function search(st, depth, alpha, beta)
+    local hash = st.hash
+    local ttHit = ttProbe(hash, depth, alpha, beta)
+    if ttHit then return ttHit end
+
     if depth == 0 then
         return quiescence(st, alpha, beta, 4)
     end
@@ -517,6 +740,8 @@ local function search(st, depth, alpha, beta)
 
     local best, mySide = -math.huge, st.side
     local legalCount = 0
+    local alphaOrig = alpha
+    local bestMove = nil
 
     for _, m in ipairs(moves) do
         local undo = makeMove(st, m)
@@ -524,7 +749,10 @@ local function search(st, depth, alpha, beta)
             legalCount = legalCount + 1
             local score = -search(st, depth - 1, -beta, -alpha)
             unmakeMove(st, m, undo)
-            if score > best then best = score end
+            if score > best then
+                best = score
+                bestMove = m
+            end
             if score > alpha then alpha = score end
             if alpha >= beta then
                 if m.captured == "" and m.promo == "" then
@@ -534,6 +762,9 @@ local function search(st, depth, alpha, beta)
                         k[1] = m
                     end
                     killers[depth] = k
+                    -- history bonus
+                    history[m.from] = history[m.from] or {}
+                    history[m.from][m.to] = (history[m.from][m.to] or 0) + depth * depth
                 end
                 break
             end
@@ -542,6 +773,12 @@ local function search(st, depth, alpha, beta)
         end
     end
 
+    local flag
+    if best <= alphaOrig then flag = TT_FLAG_UPPER
+    elseif best >= beta then flag = TT_FLAG_LOWER
+    else flag = TT_FLAG_EXACT end
+    ttStore(hash, depth, best, flag, bestMove)
+
     if legalCount == 0 then
         if IsAttacked(st, findKing(st, mySide), st.side) then
             return -100000 + (10 - depth)
@@ -549,12 +786,11 @@ local function search(st, depth, alpha, beta)
             return 0
         end
     end
-
     return best
 end
 
 -- ============================================================
--- UCI parsing + getBestMove with Iterative Deepening
+-- UCI parsing + getBestMove (Iterative Deepening + TT)
 -- ============================================================
 local function uciToMove(uci)
     local function parse(alg)
@@ -589,7 +825,6 @@ local function getBestMove(fen, movesTable, maxDepth)
         end
     end
 
-    -- Validate Bot.analyse suggestion
     if bestUci then
         local move = uciToMove(bestUci)
         if move then
@@ -608,13 +843,17 @@ local function getBestMove(fen, movesTable, maxDepth)
         end
     end
 
-    -- Fallback: internal iterative deepening
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+    st.hash = computeHash(st)
     local moves = legalMoves(st)
     if #moves == 0 then return nil end
 
     killers = {}
+    history = {}
+    -- TT persists between moves; only clear when huge
+    if ttCount > TT_SIZE * 0.9 then ttClear() end
+
     maxDepth = maxDepth or 4
     local bestMove = moves[1]
     local bestScore = -math.huge
@@ -646,7 +885,7 @@ end
 print("[ShokoEngine] Part 3 ready")
 -- === END PART 3 ===
 -- ============================================================
--- Arrow drawing (game's setArrow) + AutoPlay + GUI
+-- Arrow drawing (game's setArrow)
 -- ============================================================
 local ARROW_KEYS = { myBest = "shokoengine_my_best", oppPred = "shokoengine_opp_pred" }
 
@@ -705,6 +944,47 @@ local function isMyTurn(s)
         return nil
     end)
     return ok and res or false
+end
+
+-- ============================================================
+-- Repetition Detection (threefold within live game)
+-- ============================================================
+local function isRepetition(ucis)
+    if not ucis or #ucis < 8 then return false end
+    -- Replay from start, collect hashes after each move, detect threefold
+    local st = newGameState()
+    st.hash = computeHash(st)
+    local seen = {}
+    local reps = 0
+    for _, u in ipairs(ucis) do
+        if type(u) ~= "string" or #u < 4 then break end
+        local from, to = uciSquare(u, 1), uciSquare(u, 3)
+        if not from or not to then break end
+        local piece = st.b[from]
+        if piece == "" then break end
+        local pt = piece:upper()
+        local color = piece:upper() == piece and "w" or "b"
+        -- build a pseudo-move (makeMove needs captured/promo/flags)
+        local flags = ""
+        local promo = ""
+        if pt == "P" and math.abs((to % 8) - (from % 8)) == 1 and st.b[to] == "" then
+            flags = "ep"
+        elseif pt == "P" and math.abs(math.floor(to / 8) - math.floor(from / 8)) == 2 then
+            flags = "double"
+        elseif pt == "K" and math.abs((to % 8) - (from % 8)) == 2 then
+            flags = "castle"
+        end
+        if #u >= 5 then promo = u:sub(5,5):lower() end
+        local m = { from=from, to=to, captured=st.b[to], promo=promo, flags=flags }
+        makeMove(st, m)
+        if seen[st.hash] then
+            reps = reps + 1
+            if reps >= 2 then return true end
+        else
+            seen[st.hash] = true
+        end
+    end
+    return false
 end
 
 -- ============================================================
@@ -881,7 +1161,7 @@ local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
 local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 142)
 
 -- ============================================================
--- AutoPlay with awaitingPly
+-- AutoPlay with awaitingPly + repetition guard
 -- ============================================================
 local autoPlay = false
 local lastPly = -1
@@ -909,6 +1189,15 @@ local function autoPlayTick()
     if ply == lastPly then return end
     if not isMyTurn(s) then return end
     lastPly = ply
+
+    -- Repetition guard: if we detect a draw, stop
+    if isRepetition(s.ucis) then
+        status.Text = "Repetition detected — stopping"
+        autoPlay = false
+        autoBtn.Text = "Auto: Off"
+        clearGameArrows()
+        return
+    end
 
     syncState()
     local fen = getFen()
