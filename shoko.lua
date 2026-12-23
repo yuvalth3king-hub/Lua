@@ -1,5 +1,6 @@
 -- ============================================================
--- ShokoEngine v4 | FEN-direct, pcall-safe, no-TT
+-- ShokoEngine v5 | FEN-direct, pcall-safe, no-TT,
+--                  move verification + blacklist
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -58,9 +59,6 @@ local function uciSquare(u, pos)
     return (8 - r) * 8 + f
 end
 
--- ============================================================
--- FIX #1: parse FEN directly (preferred over uci replay)
--- ============================================================
 local function stateFromFen(fen)
     if type(fen) ~= "string" then return nil end
     local parts = {}
@@ -162,7 +160,6 @@ local function boardToFen(st)
     return table.concat(rows, "/") .. " " .. st.side .. " " .. st.castling .. " " .. epStr .. " 0 1"
 end
 
--- syncState: prefer FEN, fall back to ucis
 local function syncState()
     local s = App.session
     if not s then return false end
@@ -645,12 +642,11 @@ local function search(st, depth, alpha, beta)
 end
 
 -- ============================================================
--- Defensive UCI parsing (Bot may return table or string)
+-- UCI helpers
 -- ============================================================
 local function toUciString(v)
     if type(v) == "string" then return v end
     if type(v) == "table" then
-        -- {from=idx, to=idx}
         if type(v.from) == "number" and type(v.to) == "number" then
             local function idxToAlg(idx)
                 local f = idx % 8
@@ -660,7 +656,6 @@ local function toUciString(v)
             local promo = type(v.promo) == "string" and v.promo or ""
             return idxToAlg(v.from) .. idxToAlg(v.to) .. promo
         end
-        -- {from="e2", to="e4"}
         if type(v.from) == "string" and type(v.to) == "string" then
             local promo = type(v.promo) == "string" and v.promo or ""
             return v.from .. v.to .. promo
@@ -684,8 +679,17 @@ local function uciToMove(uci)
     return { from = from, to = to, promo = promo or "", captured = "", flags = "" }
 end
 
+local function moveToUciStr(move)
+    local ff, fr = move.from % 8, math.floor(move.from / 8)
+    local tf, tr = move.to % 8, math.floor(move.to / 8)
+    local fromStr = string.sub("abcdefgh", ff + 1, ff + 1) .. tostring(8 - fr)
+    local toStr = string.sub("abcdefgh", tf + 1, tf + 1) .. tostring(8 - tr)
+    local promo = move.promo and move.promo ~= "" and move.promo:lower() or ""
+    return fromStr .. toStr .. promo
+end
+
 -- ============================================================
--- getBestMove — defensive Bot parsing + fixed ID
+-- Bot wrapper
 -- ============================================================
 local function tryBot(module, fen, movesTable, maxDepth)
     if not module then return nil, nil end
@@ -704,16 +708,17 @@ local function tryBot(module, fen, movesTable, maxDepth)
     return nil, nil
 end
 
-local function getBestMove(fen, movesTable, maxDepth)
+-- ============================================================
+-- getBestMove with blacklist support
+-- ============================================================
+local function getBestMove(fen, movesTable, maxDepth, blacklist)
     local bestUci, score
 
-    -- Try game's Bot first
     bestUci, score = tryBot(Bot, fen, movesTable, maxDepth)
     if not bestUci then
         bestUci, score = tryBot(VortexBot, fen, movesTable, maxDepth)
     end
 
-    -- Validate Bot's suggestion
     if bestUci then
         local move = uciToMove(bestUci)
         if move then
@@ -742,6 +747,23 @@ local function getBestMove(fen, movesTable, maxDepth)
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     local moves = legalMoves(st)
+
+    -- Filter blacklist
+    if blacklist and next(blacklist) ~= nil then
+        local filtered = {}
+        for _, m in ipairs(moves) do
+            local uci = moveToUciStr(m)
+            if not blacklist[uci] then
+                table.insert(filtered, m)
+            end
+        end
+        if #filtered > 0 then
+            moves = filtered
+        else
+            warn("[ShokoEngine] All moves blacklisted — clearing blacklist for this ply")
+        end
+    end
+
     if #moves == 0 then return nil end
 
     killers = {}
@@ -752,7 +774,6 @@ local function getBestMove(fen, movesTable, maxDepth)
     local timeBudget = 2.5
     local startTime = os.clock()
 
-    -- FIX #4: only accept COMPLETE depth results
     for depth = 1, maxDepth do
         local depthBest, depthScore = nil, -math.huge
         local timedOut = false
@@ -798,15 +819,6 @@ local function algToIndex64(alg)
     return (r - 1) * 8 + f
 end
 
-local function moveToUci(move)
-    local ff, fr = move.from % 8, math.floor(move.from / 8)
-    local tf, tr = move.to % 8, math.floor(move.to / 8)
-    local fromStr = string.sub("abcdefgh", ff + 1, ff + 1) .. tostring(8 - fr)
-    local toStr = string.sub("abcdefgh", tf + 1, tf + 1) .. tostring(8 - tr)
-    local promo = move.promo and move.promo ~= "" and move.promo:lower() or ""
-    return fromStr .. toStr .. promo
-end
-
 local function clearGameArrows()
     if App and App.board and type(App.board.setArrow) == "function" then
         for _, key in pairs(ARROW_KEYS) do
@@ -825,7 +837,7 @@ local function drawGameArrow(uci, color, key)
 end
 
 -- ============================================================
--- FIX #2: permissive liveSession (any session with ucis or fen)
+-- Session helpers (permissive)
 -- ============================================================
 local function liveSession()
     local s = App and App.session
@@ -835,37 +847,27 @@ local function liveSession()
     return nil
 end
 
--- ============================================================
--- FIX #3: permissive isMyTurn (multiple fallbacks)
--- ============================================================
 local function isMyTurn(s)
     if not s then return false end
 
-    -- Try method
     if type(s.isMyTurn) == "function" then
         local ok, res = pcall(s.isMyTurn, s)
         if ok and type(res) == "boolean" then return res end
     end
-
-    -- Try property
     if type(s.isMyTurn) == "boolean" then return s.isMyTurn end
     if type(s.myTurn) == "boolean" then return s.myTurn end
 
-    -- Try to derive from side-to-move vs my color
     local side = s.side or s.turn or s.sideToMove
     local me = s.myColor or s.color or s.playerColor or s.me
     if side and me then return side == me end
 
-    -- Try to derive from ply parity
     if type(s.ucis) == "table" and me then
         local ply = #s.ucis
         local sideToMove = (ply % 2 == 0) and "w" or "b"
         return sideToMove == me
     end
 
-    -- Last resort: if we can't determine, assume it's our turn
-    -- (game will reject if wrong; safer than being stuck)
-    return true
+    return true  -- permissive fallback
 end
 
 -- ============================================================
@@ -1044,12 +1046,15 @@ local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
 local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 142)
 
 -- ============================================================
--- AutoPlay (pcall-safe, verbose debug)
+-- AutoPlay: verification + blacklist + anti-cheat delay
 -- ============================================================
 local autoPlay = false
 local lastPly = -1
-local awaitingPly = nil
-local awaitingSince = 0
+local moveState = "idle"    -- "idle" | "confirming"
+local attemptedUci = nil
+local attemptedPly = -1
+local attemptedAt = 0
+local failedMoves = {}      -- failedMoves[ply][uci] = true
 
 local function autoPlayTick()
     if not autoPlay then return end
@@ -1057,48 +1062,64 @@ local function autoPlayTick()
     if not s then status.Text = "No session"; return end
 
     local ply = (type(s.ucis) == "table") and #s.ucis or 0
-    print("[auto] tick ply=" .. ply .. " awaiting=" .. tostring(awaitingPly) .. " last=" .. tostring(lastPly))
 
-    if awaitingPly then
-        if ply >= awaitingPly then
-            print("[auto] move confirmed")
-            awaitingPly = nil
-        elseif os.clock() - awaitingSince > 6 then
-            warn("[auto] confirmation timeout")
-            awaitingPly = nil
-            lastPly = -1
-            return
-        else
+    -- State: waiting for confirmation
+    if moveState == "confirming" then
+        if ply >= attemptedPly + 1 then
+            print("[auto] confirmed at ply", ply)
+            moveState = "idle"
+            attemptedUci = nil
             return
         end
+        if os.clock() - attemptedAt > 2.5 then
+            warn("[auto] move FAILED:", attemptedUci, "at ply", attemptedPly)
+            failedMoves[attemptedPly] = failedMoves[attemptedPly] or {}
+            failedMoves[attemptedPly][attemptedUci] = true
+            moveState = "idle"
+            attemptedUci = nil
+            lastPly = -1
+            return
+        end
+        return
     end
 
+    -- State: idle
     if ply == lastPly then return end
+    if not isMyTurn(s) then return end
 
-    local myTurn = isMyTurn(s)
-    print("[auto] isMyTurn=" .. tostring(myTurn))
-    if not myTurn then return end
+    -- Clean old blacklist entries
+    for p in pairs(failedMoves) do
+        if p < ply - 3 then failedMoves[p] = nil end
+    end
 
     lastPly = ply
     syncState()
     local fen = getFen()
     if not fen then warn("[auto] no FEN"); return end
-    print("[auto] FEN=" .. fen)
 
-    local myMove, score = getBestMove(fen, s.moves or {}, 3)
-    if not myMove then warn("[auto] no move"); return end
+    local blacklist = failedMoves[ply] or {}
+    local myMove, score = getBestMove(fen, s.moves or {}, 3, blacklist)
+    if not myMove then
+        warn("[auto] no move")
+        return
+    end
 
-    local myUci = moveToUci(myMove)
-    print("[auto] best=" .. myUci .. " score=" .. tostring(score))
+    local myUci = moveToUciStr(myMove)
+    print("[auto] trying:", myUci, "score:", score)
     myMoveLabel.Text = "My move: " .. myUci
     clearGameArrows()
     drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
 
+    -- Anti-cheat: small random delay
+    task.wait(0.3 + math.random() * 0.7)
+
     local ok = performMove(myMove)
-    print("[auto] performMove=" .. tostring(ok))
+    print("[auto] performMove:", ok, myUci)
     if ok then
-        awaitingPly = ply + 1
-        awaitingSince = os.clock()
+        moveState = "confirming"
+        attemptedUci = myUci
+        attemptedPly = ply
+        attemptedAt = os.clock()
     else
         lastPly = -1
     end
@@ -1116,7 +1137,7 @@ local function findAndDraw()
     if not fen then status.Text = "No FEN"; return end
     local myMove, score = getBestMove(fen, s.moves or {}, 3)
     if not myMove then status.Text = "No move"; return end
-    local myUci = moveToUci(myMove)
+    local myUci = moveToUciStr(myMove)
     myMoveLabel.Text = "My move: " .. myUci
     clearGameArrows()
     drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
@@ -1137,14 +1158,15 @@ autoBtn.Activated:Connect(function()
     if not autoPlay then
         clearGameArrows()
         myMoveLabel.Text = "My move: —"
-        awaitingPly = nil
+        moveState = "idle"
+        attemptedUci = nil
     else
         lastPly = -1
     end
 end)
 
 -- ============================================================
--- FIX #1: pcall around loop so errors don't kill autoplay
+-- pcall-safe autoplay loop
 -- ============================================================
 task.spawn(function()
     while gui.Parent do
