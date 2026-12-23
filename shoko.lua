@@ -1,6 +1,7 @@
 -- ============================================================
--- ShokoEngine v5 | FEN-direct, pcall-safe, no-TT,
---                  move verification + blacklist
+-- ShokoEngine v6 | FEN-direct, pcall-safe, no-TT,
+--                  move verification + blacklist,
+--                  threat detection + brilliant moves
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -565,7 +566,7 @@ local function quiescence(st, alpha, beta, depthLeft)
 end
 
 -- ============================================================
--- Search (NO TT — hash collisions caused bad moves)
+-- Search (no TT)
 -- ============================================================
 local killers = {}
 local history = {}
@@ -688,9 +689,6 @@ local function moveToUciStr(move)
     return fromStr .. toStr .. promo
 end
 
--- ============================================================
--- Bot wrapper
--- ============================================================
 local function tryBot(module, fen, movesTable, maxDepth)
     if not module then return nil, nil end
     local fns = {"analyse", "think", "getBestMove", "findBest", "search", "compute", "solve"}
@@ -708,9 +706,6 @@ local function tryBot(module, fen, movesTable, maxDepth)
     return nil, nil
 end
 
--- ============================================================
--- getBestMove with blacklist support
--- ============================================================
 local function getBestMove(fen, movesTable, maxDepth, blacklist)
     local bestUci, score
 
@@ -743,12 +738,10 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
         end
     end
 
-    -- Fallback: internal ID
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     local moves = legalMoves(st)
 
-    -- Filter blacklist
     if blacklist and next(blacklist) ~= nil then
         local filtered = {}
         for _, m in ipairs(moves) do
@@ -760,7 +753,7 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
         if #filtered > 0 then
             moves = filtered
         else
-            warn("[ShokoEngine] All moves blacklisted — clearing blacklist for this ply")
+            warn("[ShokoEngine] All moves blacklisted — clearing")
         end
     end
 
@@ -804,6 +797,135 @@ end
 print("[ShokoEngine] Part 3 ready")
 -- === END PART 3 ===
 -- ============================================================
+-- Threat Detection + Brilliant Detection
+-- ============================================================
+local function materialCount(st, side)
+    local total = 0
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p ~= "" and colorOf(p) == side then
+            local u = p:upper()
+            total = total + (VALUES[u] or 0)
+        end
+    end
+    return total
+end
+
+local function findAttacks(st, bySide)
+    local b, attacks = st.b, {}
+    local mySide = bySide
+
+    for i = 0, 63 do
+        local p = b[i]
+        if p ~= "" and colorOf(p) == mySide then
+            local u, f, r = p:upper(), i % 8, math.floor(i / 8)
+            local function addAttack(t)
+                if t < 0 or t > 63 then return end
+                local tp = b[t]
+                if tp ~= "" and colorOf(tp) ~= mySide then
+                    table.insert(attacks, {
+                        square = t, piece = tp,
+                        attacker = p, attackerSquare = i,
+                        value = VALUES[tp:upper()] or 0
+                    })
+                end
+            end
+
+            if u == "P" then
+                local dir = mySide == "w" and -1 or 1
+                for _, df in ipairs({-1, 1}) do
+                    local nf = f + df
+                    if nf >= 0 and nf < 8 then addAttack((r + dir) * 8 + nf) end
+                end
+            elseif u == "N" then
+                for _, d in ipairs(KNIGHT_D) do
+                    local nf, nr = f + d[1], r + d[2]
+                    if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then addAttack(nr * 8 + nf) end
+                end
+            elseif u == "K" then
+                for _, d in ipairs(KING_D) do
+                    local nf, nr = f + d[1], r + d[2]
+                    if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then addAttack(nr * 8 + nf) end
+                end
+            elseif u == "B" or u == "R" or u == "Q" then
+                local dirs = {}
+                if u == "B" or u == "Q" then for _, d in ipairs(BISHOP_D) do table.insert(dirs, d) end end
+                if u == "R" or u == "Q" then for _, d in ipairs(ROOK_D) do table.insert(dirs, d) end end
+                for _, d in ipairs(dirs) do
+                    local nf, nr = f + d[1], r + d[2]
+                    while nf >= 0 and nf < 8 and nr >= 0 and nr < 8 do
+                        local t = nr * 8 + nf
+                        local tp = b[t]
+                        if tp == "" then
+                            nf = nf + d[1]; nr = nr + d[2]
+                        else
+                            if colorOf(tp) ~= mySide then addAttack(t) end
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return attacks
+end
+
+local function totalThreatValue(st, side)
+    local attacks = findAttacks(st, enemySide(side))
+    local total = 0
+    for _, a in ipairs(attacks) do
+        if colorOf(a.piece) == side then total = total + a.value end
+    end
+    return total, attacks
+end
+
+local function isBrilliant(st, move, scoreBefore, scoreAfter)
+    local sideBefore = st.side
+    local matBefore = materialCount(st, sideBefore)
+    local undo = makeMove(st, move)
+    local matAfter = materialCount(st, sideBefore)
+    local materialLost = matBefore - matAfter
+
+    local capturedValue = 0
+    if move.captured ~= "" then
+        capturedValue = VALUES[move.captured:upper()] or 0
+    end
+    local netSacrifice = materialLost - capturedValue
+
+    local oppSide = enemySide(sideBefore)
+    local oppKing = findKing(st, oppSide)
+    local oppInCheck = oppKing >= 0 and IsAttacked(st, oppKing, sideBefore)
+
+    unmakeMove(st, move, undo)
+
+    if netSacrifice < 200 then return false, nil end
+
+    if scoreAfter and scoreBefore then
+        if scoreAfter >= scoreBefore - 50 then
+            return true, "sacrifice paid off"
+        end
+    end
+    if oppInCheck then
+        return true, "sacrifice with check"
+    end
+    return false, nil
+end
+
+local function summarizeThreats(attacks, side)
+    local best, bestVal = nil, 0
+    for _, a in ipairs(attacks) do
+        if colorOf(a.piece) == side and a.value > bestVal then
+            best = a
+            bestVal = a.value
+        end
+    end
+    if not best then return nil end
+    local u = best.piece:upper()
+    local names = { P="pawn", N="knight", B="bishop", R="rook", Q="queen", K="king" }
+    return "⚠️ " .. (names[u] or "piece") .. " threatened"
+end
+
+-- ============================================================
 -- Arrows
 -- ============================================================
 local ARROW_KEYS = { myBest = "shokoengine_my_best" }
@@ -837,7 +959,7 @@ local function drawGameArrow(uci, color, key)
 end
 
 -- ============================================================
--- Session helpers (permissive)
+-- Session helpers
 -- ============================================================
 local function liveSession()
     local s = App and App.session
@@ -867,7 +989,7 @@ local function isMyTurn(s)
         return sideToMove == me
     end
 
-    return true  -- permissive fallback
+    return true
 end
 
 -- ============================================================
@@ -920,6 +1042,8 @@ local function performMove(move)
     return false
 end
 
+print("[ShokoEngine] Part 4 ready")
+-- === END PART 4 ===
 -- ============================================================
 -- GUI
 -- ============================================================
@@ -937,7 +1061,7 @@ gui.DisplayOrder = 999
 gui.Parent = parentGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.new(0, 270, 0, 185)
+panel.Size = UDim2.new(0, 290, 0, 195)
 panel.Position = UDim2.new(0, 20, 0, 80)
 panel.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
 panel.BorderSizePixel = 0
@@ -1008,8 +1132,8 @@ myMoveLabel.Parent = panel
 local oppMoveLabel = Instance.new("TextLabel")
 oppMoveLabel.Size = UDim2.new(1, -24, 0, 22)
 oppMoveLabel.Position = UDim2.new(0, 12, 0, 84)
-oppMoveLabel.Text = "Opp pred: —"
-oppMoveLabel.TextColor3 = Color3.fromRGB(255, 140, 140)
+oppMoveLabel.Text = "Threats: —"
+oppMoveLabel.TextColor3 = Color3.fromRGB(150, 150, 160)
 oppMoveLabel.BackgroundTransparency = 1
 oppMoveLabel.Font = Enum.Font.GothamBold
 oppMoveLabel.TextSize = 13
@@ -1018,7 +1142,7 @@ oppMoveLabel.Parent = panel
 
 local function makeButton(text, baseColor, xOff)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 116, 0, 34)
+    btn.Size = UDim2.new(0, 126, 0, 34)
     btn.Position = UDim2.new(0, xOff, 1, -46)
     btn.Text = text
     btn.TextSize = 12
@@ -1043,18 +1167,18 @@ local function makeButton(text, baseColor, xOff)
 end
 
 local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
-local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 142)
+local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 152)
 
 -- ============================================================
--- AutoPlay: verification + blacklist + anti-cheat delay
+-- AutoPlay with verification + blacklist + anti-cheat delay
 -- ============================================================
 local autoPlay = false
 local lastPly = -1
-local moveState = "idle"    -- "idle" | "confirming"
+local moveState = "idle"
 local attemptedUci = nil
 local attemptedPly = -1
 local attemptedAt = 0
-local failedMoves = {}      -- failedMoves[ply][uci] = true
+local failedMoves = {}
 
 local function autoPlayTick()
     if not autoPlay then return end
@@ -1063,7 +1187,6 @@ local function autoPlayTick()
 
     local ply = (type(s.ucis) == "table") and #s.ucis or 0
 
-    -- State: waiting for confirmation
     if moveState == "confirming" then
         if ply >= attemptedPly + 1 then
             print("[auto] confirmed at ply", ply)
@@ -1083,11 +1206,9 @@ local function autoPlayTick()
         return
     end
 
-    -- State: idle
     if ply == lastPly then return end
     if not isMyTurn(s) then return end
 
-    -- Clean old blacklist entries
     for p in pairs(failedMoves) do
         if p < ply - 3 then failedMoves[p] = nil end
     end
@@ -1097,20 +1218,41 @@ local function autoPlayTick()
     local fen = getFen()
     if not fen then warn("[auto] no FEN"); return end
 
+    local stCurrent = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+    local threatVal, threatList = totalThreatValue(stCurrent, sideToMove)
+    local threatText = summarizeThreats(threatList, sideToMove)
+    local scoreBefore = evaluate(stCurrent)
+
     local blacklist = failedMoves[ply] or {}
     local myMove, score = getBestMove(fen, s.moves or {}, 3, blacklist)
-    if not myMove then
-        warn("[auto] no move")
-        return
+    if not myMove then warn("[auto] no move"); return end
+
+    local brilliant, reason = isBrilliant(stCurrent, myMove, scoreBefore, score)
+    local myUci = moveToUciStr(myMove)
+
+    local badge = ""
+    if brilliant then
+        badge = "⚡ BRILLIANT"
+        print("[auto] BRILLIANT:", myUci, "—", reason)
+    elseif threatText then
+        badge = threatText
     end
 
-    local myUci = moveToUciStr(myMove)
-    print("[auto] trying:", myUci, "score:", score)
-    myMoveLabel.Text = "My move: " .. myUci
-    clearGameArrows()
-    drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
+    myMoveLabel.Text = (badge ~= "" and badge .. "  —  " or "") .. myUci
+    myMoveLabel.TextColor3 = brilliant
+        and Color3.fromRGB(255, 215, 0)
+        or (threatText and Color3.fromRGB(255, 160, 80) or Color3.fromRGB(120, 225, 140))
 
-    -- Anti-cheat: small random delay
+    local _, oppThreatList = totalThreatValue(stCurrent, enemySide(sideToMove))
+    local oppThreatText = summarizeThreats(oppThreatList, enemySide(sideToMove))
+    oppMoveLabel.Text = oppThreatText or "Threats: —"
+    oppMoveLabel.TextColor3 = oppThreatText
+        and Color3.fromRGB(255, 140, 140)
+        or Color3.fromRGB(150, 150, 160)
+
+    clearGameArrows()
+    drawGameArrow(myUci, brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
+
     task.wait(0.3 + math.random() * 0.7)
 
     local ok = performMove(myMove)
@@ -1135,13 +1277,42 @@ local function findAndDraw()
     syncState()
     local fen = getFen()
     if not fen then status.Text = "No FEN"; return end
+
+    local stCurrent = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+    local scoreBefore = evaluate(stCurrent)
+
     local myMove, score = getBestMove(fen, s.moves or {}, 3)
     if not myMove then status.Text = "No move"; return end
+
+    local brilliant, reason = isBrilliant(stCurrent, myMove, scoreBefore, score)
     local myUci = moveToUciStr(myMove)
-    myMoveLabel.Text = "My move: " .. myUci
+
+    local _, threatList = totalThreatValue(stCurrent, sideToMove)
+    local threatText = summarizeThreats(threatList, sideToMove)
+
+    local badge = ""
+    if brilliant then
+        badge = "⚡ BRILLIANT"
+        print("[find] BRILLIANT:", myUci, "—", reason)
+    elseif threatText then
+        badge = threatText
+    end
+
+    myMoveLabel.Text = (badge ~= "" and badge .. "  —  " or "") .. myUci
+    myMoveLabel.TextColor3 = brilliant
+        and Color3.fromRGB(255, 215, 0)
+        or (threatText and Color3.fromRGB(255, 160, 80) or Color3.fromRGB(120, 225, 140))
+
+    local _, oppThreatList = totalThreatValue(stCurrent, enemySide(sideToMove))
+    local oppThreatText = summarizeThreats(oppThreatList, enemySide(sideToMove))
+    oppMoveLabel.Text = oppThreatText or "Threats: —"
+    oppMoveLabel.TextColor3 = oppThreatText
+        and Color3.fromRGB(255, 140, 140)
+        or Color3.fromRGB(150, 150, 160)
+
     clearGameArrows()
-    drawGameArrow(myUci, Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
-    status.Text = "Best found"
+    drawGameArrow(myUci, brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
+    status.Text = brilliant and "BRILLIANT found!" or "Best found"
 end
 
 findBtn.Activated:Connect(function()
@@ -1165,9 +1336,6 @@ autoBtn.Activated:Connect(function()
     end
 end)
 
--- ============================================================
--- pcall-safe autoplay loop
--- ============================================================
 task.spawn(function()
     while gui.Parent do
         local ok, err = pcall(autoPlayTick)
@@ -1179,4 +1347,4 @@ task.spawn(function()
 end)
 
 print("[ShokoEngine] LOADED! Panel top-left.")
--- === END PART 4 ===
+-- === END PART 5 ===
