@@ -1,10 +1,13 @@
 -- ============================================================
 -- ShokoEngine | FEN-driven engine + game's setArrow
+-- FIXED: en passant bug, bot move validation, PST mirror
 -- ============================================================
 print("[ShokoEngine] START")
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 
 local function safeRequire(parent, name)
@@ -75,17 +78,23 @@ local function stateFromUcis(ucis)
         if piece == "" then return nil end
         local color = piece:upper() == piece and "w" or "b"
         local pt = piece:upper()
+
+        local captured = st.b[to]
         st.b[to] = piece
         st.b[from] = ""
-        if pt == "P" and math.abs((to % 8) - (from % 8)) == 1 then
+
+        -- FIX #1: en passant only when target square was EMPTY
+        if pt == "P" and math.abs((to % 8) - (from % 8)) == 1 and captured == "" then
             local capSq = to + (color == "w" and 8 or -8)
             st.b[capSq] = ""
         end
+
         if pt == "P" and math.abs(math.floor(to / 8) - math.floor(from / 8)) == 2 then
             st.ep = from + (color == "w" and -8 or 8)
         else
             st.ep = -1
         end
+
         if pt == "K" and math.abs((to % 8) - (from % 8)) == 2 then
             if to % 8 == 6 then
                 st.b[from + 1] = st.b[from + 3]
@@ -95,6 +104,7 @@ local function stateFromUcis(ucis)
                 st.b[from - 4] = ""
             end
         end
+
         if #u >= 5 then
             local pr = u:sub(5,5):lower()
             if pr == "q" or pr == "r" or pr == "b" or pr == "n" then
@@ -157,6 +167,7 @@ local function getFen()
 end
 
 print("[ShokoEngine] Part 1 ready")
+-- === END PART 1 ===
 -- ============================================================
 -- Engine: Bot.analyse (game's own) + negamax fallback
 -- ============================================================
@@ -167,7 +178,7 @@ local PST = {
     B = { -20,-10,-10,-10,-10,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,10,10,5,0,-10, -10,5,5,10,10,5,5,-10, -10,0,10,10,10,10,0,-10, -10,10,10,10,10,10,10,-10, -10,5,0,0,0,0,5,-10, -20,-10,-10,-10,-10,-10,-10,-20 },
     R = { 0,0,0,0,0,0,0,0, 5,10,10,10,10,10,10,5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, 0,0,0,5,5,0,0,0 },
     Q = { -20,-10,-10,-5,-5,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,5,5,5,0,-10, -5,0,5,5,5,5,0,-5, 0,0,5,5,5,5,0,-5, -10,5,5,5,5,5,0,-10, -10,0,5,0,0,0,0,-10, -20,-10,-10,-5,-5,-10,-10,-20 },
-    K = { -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20,20,30,10,0,0,10,30,20 },
+    K = { -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20, 20,30,10,0,0,10,30,20 },
 }
 
 local KNIGHT_D = { {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2} }
@@ -408,7 +419,9 @@ local function evaluate(st)
         if p ~= "" then
             local w, u = isWhitePiece(p), p:upper()
             local tbl = PST[u]
-            local v = VALUES[u] + (tbl and tbl[w and (7 - math.floor(i / 8)) * 8 + (i % 8) or i] or 0)
+            -- FIX #3: PST tables are from white's perspective; mirror BLACK, not white
+            local idx = w and i or ((7 - math.floor(i / 8)) * 8 + (i % 8))
+            local v = VALUES[u] + (tbl and tbl[idx] or 0)
             if w then score = score + v else score = score - v end
         end
     end
@@ -472,11 +485,26 @@ local function getBestMove(fen, movesTable, depth)
         end
     end
 
+    -- FIX #2: validate Bot.analyse suggestion against legalMoves
     if bestUci then
         local move = uciToMove(bestUci)
-        if move then return move, score end
+        if move then
+            if syncState() then
+                local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+                local legal = legalMoves(st)
+                for _, lm in ipairs(legal) do
+                    if lm.from == move.from and lm.to == move.to then
+                        return move, score
+                    end
+                end
+                warn("[ShokoEngine] Ignoring illegal Bot.analyse move:", tostring(bestUci))
+            else
+                return move, score
+            end
+        end
     end
 
+    -- Fallback: internal negamax
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     local moves = legalMoves(st)
@@ -492,6 +520,7 @@ local function getBestMove(fen, movesTable, depth)
 end
 
 print("[ShokoEngine] Part 2 ready")
+-- === END PART 2 ===
 -- ============================================================
 -- Arrow drawing (game's setArrow) + AutoPlay + GUI
 -- ============================================================
@@ -557,8 +586,6 @@ end
 -- ============================================================
 -- Perform move: onBoardMove + fallback clickSquare
 -- ============================================================
-local VirtualInputManager = game:GetService("VirtualInputManager")
-
 local function clickSquare(board, idx)
     local fr = board and board:FindFirstChild("S" .. tostring(idx + 1))
     if not fr or not fr:IsA("GuiObject") then return false end
@@ -583,7 +610,6 @@ local function performMove(move)
         elseif p == "n" then promoId = 2 end
     end
 
-    -- Try onBoardMove first
     local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
     if not ok then
         ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId)
@@ -592,22 +618,21 @@ local function performMove(move)
         return true
     end
 
-    -- Fallback: click squares
     local pgui = LocalPlayer:FindFirstChild("PlayerGui")
     local chessUI = pgui and pgui:FindFirstChild("ChessUI")
     local root = chessUI and chessUI:FindFirstChild("Root")
-    local board = root and root:FindFirstChild("Board")
-    if board then
-        clickSquare(board, fromSq - 1)
+    local boardGui = root and root:FindFirstChild("Board")
+    if boardGui then
+        clickSquare(boardGui, fromSq - 1)
         task.wait(0.25)
-        clickSquare(board, toSq - 1)
+        clickSquare(boardGui, toSq - 1)
         return true
     end
     return false
 end
 
 -- ============================================================
--- GUI
+-- GUI (polished)
 -- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
@@ -623,31 +648,71 @@ gui.DisplayOrder = 999
 gui.Parent = parentGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.new(0, 250, 0, 160)
+panel.Size = UDim2.new(0, 270, 0, 185)
 panel.Position = UDim2.new(0, 20, 0, 80)
-panel.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+panel.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
 panel.BorderSizePixel = 0
 panel.Active = true
 panel.Draggable = true
 panel.Parent = gui
-Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 14)
+
+-- soft shadow
+local shadow = Instance.new("ImageLabel")
+shadow.Size = UDim2.new(1, 24, 1, 24)
+shadow.Position = UDim2.new(0, -12, 0, -6)
+shadow.BackgroundTransparency = 1
+shadow.Image = "rbxassetid://5028857084"
+shadow.ImageColor3 = Color3.fromRGB(0, 0, 0)
+shadow.ImageTransparency = 0.6
+shadow.ScaleType = Enum.ScaleType.Slice
+shadow.SliceCenter = Rect.new(24, 24, 276, 276)
+shadow.ZIndex = 0
+shadow.Parent = panel
+
+-- title with gradient
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -20, 0, 26)
+title.Position = UDim2.new(0, 12, 0, 6)
+title.Text = "⚡ ShokoEngine"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = panel
+local grad = Instance.new("UIGradient")
+grad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(130, 210, 255)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(190, 140, 255)),
+})
+grad.Rotation = 15
+grad.Parent = title
+
+-- thin divider
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -24, 0, 1)
+divider.Position = UDim2.new(0, 12, 0, 34)
+divider.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+divider.BorderSizePixel = 0
+divider.Parent = panel
 
 local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -20, 0, 20)
-status.Position = UDim2.new(0, 10, 0, 6)
-status.Text = "ShokoEngine"
-status.TextColor3 = Color3.fromRGB(200, 200, 200)
+status.Size = UDim2.new(1, -24, 0, 16)
+status.Position = UDim2.new(0, 12, 0, 38)
+status.Text = "Ready"
+status.TextColor3 = Color3.fromRGB(150, 150, 160)
 status.BackgroundTransparency = 1
 status.Font = Enum.Font.Gotham
-status.TextSize = 11
+status.TextSize = 10
 status.TextXAlignment = Enum.TextXAlignment.Left
 status.Parent = panel
 
 local myMoveLabel = Instance.new("TextLabel")
-myMoveLabel.Size = UDim2.new(1, -20, 0, 22)
-myMoveLabel.Position = UDim2.new(0, 10, 0, 28)
-myMoveLabel.Text = "My move: -"
-myMoveLabel.TextColor3 = Color3.fromRGB(120, 220, 120)
+myMoveLabel.Size = UDim2.new(1, -24, 0, 22)
+myMoveLabel.Position = UDim2.new(0, 12, 0, 60)
+myMoveLabel.Text = "My move: —"
+myMoveLabel.TextColor3 = Color3.fromRGB(120, 225, 140)
 myMoveLabel.BackgroundTransparency = 1
 myMoveLabel.Font = Enum.Font.GothamBold
 myMoveLabel.TextSize = 13
@@ -655,41 +720,44 @@ myMoveLabel.TextXAlignment = Enum.TextXAlignment.Left
 myMoveLabel.Parent = panel
 
 local oppMoveLabel = Instance.new("TextLabel")
-oppMoveLabel.Size = UDim2.new(1, -20, 0, 22)
-oppMoveLabel.Position = UDim2.new(0, 10, 0, 50)
-oppMoveLabel.Text = "Opp pred: -"
-oppMoveLabel.TextColor3 = Color3.fromRGB(255, 130, 130)
+oppMoveLabel.Size = UDim2.new(1, -24, 0, 22)
+oppMoveLabel.Position = UDim2.new(0, 12, 0, 84)
+oppMoveLabel.Text = "Opp pred: —"
+oppMoveLabel.TextColor3 = Color3.fromRGB(255, 140, 140)
 oppMoveLabel.BackgroundTransparency = 1
 oppMoveLabel.Font = Enum.Font.GothamBold
 oppMoveLabel.TextSize = 13
 oppMoveLabel.TextXAlignment = Enum.TextXAlignment.Left
 oppMoveLabel.Parent = panel
 
-local findBtn = Instance.new("TextButton")
-findBtn.Size = UDim2.new(0, 100, 0, 30)
-findBtn.Position = UDim2.new(0, 10, 1, -40)
-findBtn.Text = "Find Move"
-findBtn.TextSize = 12
-findBtn.Font = Enum.Font.GothamBold
-findBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-findBtn.BackgroundColor3 = Color3.fromRGB(60, 130, 90)
-findBtn.BorderSizePixel = 0
-findBtn.Active = true
-findBtn.Parent = panel
-Instance.new("UICorner", findBtn).CornerRadius = UDim.new(0, 6)
+local function makeButton(text, baseColor, xOff)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 116, 0, 34)
+    btn.Position = UDim2.new(0, xOff, 1, -46)
+    btn.Text = text
+    btn.TextSize = 12
+    btn.Font = Enum.Font.GothamBold
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.BackgroundColor3 = baseColor
+    btn.BorderSizePixel = 0
+    btn.AutoButtonColor = false
+    btn.Active = true
+    btn.Parent = panel
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 
-local autoBtn = Instance.new("TextButton")
-autoBtn.Size = UDim2.new(0, 100, 0, 30)
-autoBtn.Position = UDim2.new(1, -110, 1, -40)
-autoBtn.Text = "Auto: Off"
-autoBtn.TextSize = 12
-autoBtn.Font = Enum.Font.GothamBold
-autoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-autoBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 130)
-autoBtn.BorderSizePixel = 0
-autoBtn.Active = true
-autoBtn.Parent = panel
-Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.15),
+            { BackgroundColor3 = baseColor:Lerp(Color3.new(1, 1, 1), 0.12) }):Play()
+    end)
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.15),
+            { BackgroundColor3 = baseColor }):Play()
+    end)
+    return btn
+end
+
+local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
+local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 142)
 
 -- ============================================================
 -- AutoPlay with awaitingPly
@@ -705,17 +773,15 @@ local function autoPlayTick()
     if not s or not s.ucis then return end
     local ply = #s.ucis
 
-    -- Check if we're waiting for a move to be confirmed
     if awaitingPly then
         if ply >= awaitingPly then
             awaitingPly = nil
         elseif os.clock() - awaitingSince > 6 then
-            -- timeout - resync
             awaitingPly = nil
             lastPly = -1
             return
         else
-            return -- still waiting
+            return
         end
     end
 
@@ -740,7 +806,7 @@ local function autoPlayTick()
         awaitingPly = ply + 1
         awaitingSince = os.clock()
     else
-        lastPly = -1 -- retry on next tick
+        lastPly = -1
     end
 end
 
@@ -770,7 +836,7 @@ autoBtn.Activated:Connect(function()
     autoBtn.Text = autoPlay and "Auto: On" or "Auto: Off"
     if not autoPlay then
         clearGameArrows()
-        myMoveLabel.Text = "My move: -"
+        myMoveLabel.Text = "My move: —"
         awaitingPly = nil
     else
         lastPly = -1
@@ -785,3 +851,4 @@ task.spawn(function()
 end)
 
 print("[ShokoEngine] LOADED! Panel top-left.")
+-- === END PART 3 ===
