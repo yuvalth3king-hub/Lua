@@ -1,8 +1,6 @@
 -- ============================================================
--- ShokoEngine v8 | Stronger engine:
---   root alpha-beta fix, TT with 53-bit Zobrist,
---   null move, LMR, check extension,
---   improved eval (bishop pair, rook file, king shield)
+-- ShokoEngine v8.1 | FIX: ~ (XOR) → bit32.bxor,
+--                          isBrilliant hash init
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -140,30 +138,49 @@ local function getFen()
 end
 
 -- ============================================================
--- Zobrist Hashing (53-bit, safe for Luau doubles)
+-- FIX: Zobrist Hashing — use bit32.bxor instead of ~ operator
 -- ============================================================
-math.randomseed(987654321)
-local function rand53()
-    -- 27 bits * 2^26 + 26 bits = 53 bits
-    return math.random(0, 0x7FFFFFF) * 0x4000000 + math.random(0, 0x3FFFFFF)
+local bxor
+if bit32 and bit32.bxor then
+    bxor = bit32.bxor
+else
+    -- Manual XOR fallback if bit32 missing
+    bxor = function(a, b)
+        a, b = math.floor(a or 0), math.floor(b or 0)
+        local r, p = 0, 1
+        while a > 0 or b > 0 do
+            local aa, bb = a % 2, b % 2
+            if aa ~= bb then r = r + p end
+            a = (a - aa) / 2
+            b = (b - bb) / 2
+            p = p * 2
+        end
+        return r
+    end
+end
+
+math.randomseed(1234567)
+
+local function rand31()
+    return math.floor(math.random() * 2147483647)
 end
 
 local PIECE_TYPES = { "P", "N", "B", "R", "Q", "K" }
 local ZOBRIST = {
-    pieces = {},     -- pieces[colorIdx][pieceType][square]
-    side = rand53(),
-    castling = {},   -- castling[K/Q/k/q]
-    ep = {},         -- ep[file]
+    pieces = {},
+    side = rand31(),
+    castling = {},
+    ep = {},
 }
 for ci = 1, 2 do
     ZOBRIST.pieces[ci] = {}
     for _, pt in ipairs(PIECE_TYPES) do
         ZOBRIST.pieces[ci][pt] = {}
-        for s = 0, 63 do ZOBRIST.pieces[ci][pt][s] = rand53() end
+        for s = 0, 63 do ZOBRIST.pieces[ci][pt][s] = rand31() end
     end
 end
-for _, k in ipairs({"K","Q","k","q"}) do ZOBRIST.castling[k] = rand53() end
-for f = 0, 7 do ZOBRIST.ep[f] = rand53() end
+for _, k in ipairs({"K","Q","k","q"}) do ZOBRIST.castling[k] = rand31() end
+for f = 0, 7 do ZOBRIST.ep[f] = rand31() end
 
 local function pieceTypeIdx(p)
     local u = p:upper()
@@ -173,7 +190,6 @@ local function pieceTypeIdx(p)
     return nil
 end
 
--- Compute hash from scratch (used once per syncState)
 local function computeHash(st)
     local h = 0
     for i = 0, 63 do
@@ -181,14 +197,14 @@ local function computeHash(st)
         if p ~= "" then
             local ci = (p:upper() == p) and 1 or 2
             local pt = pieceTypeIdx(p)
-            if pt then h = h ~ ZOBRIST.pieces[ci][PIECE_TYPES[pt]][i] end
+            if pt then h = bxor(h, ZOBRIST.pieces[ci][PIECE_TYPES[pt]][i]) end
         end
     end
-    if st.side == "b" then h = h ~ ZOBRIST.side end
+    if st.side == "b" then h = bxor(h, ZOBRIST.side) end
     for _, k in ipairs({"K","Q","k","q"}) do
-        if st.castling:find(k, 1, true) then h = h ~ ZOBRIST.castling[k] end
+        if st.castling:find(k, 1, true) then h = bxor(h, ZOBRIST.castling[k]) end
     end
-    if st.ep >= 0 then h = h ~ ZOBRIST.ep[st.ep % 8] end
+    if st.ep >= 0 then h = bxor(h, ZOBRIST.ep[st.ep % 8]) end
     return h
 end
 
@@ -382,42 +398,37 @@ local function genPseudo(st)
     return moves
 end
 
--- makeMove with incremental Zobrist hash update
+-- FIX: makeMove with bxor + safe nil hash
 local function makeMove(st, m)
     local b = st.b
     local undo = { captured = b[m.to], cf = -1, castling = st.castling, ep = st.ep, moved = b[m.from], hash = st.hash }
     local p = b[m.from]
-    local h = st.hash
+    local h = st.hash or 0
 
-    -- Remove moving piece
     local ci = (p:upper() == p) and 1 or 2
     local pt = pieceTypeIdx(p)
-    if pt then h = h ~ ZOBRIST.pieces[ci][PIECE_TYPES[pt]][m.from] end
+    if pt then h = bxor(h, ZOBRIST.pieces[ci][PIECE_TYPES[pt]][m.from]) end
 
-    -- Remove captured piece (if any)
     if m.captured ~= "" then
         local cci = (m.captured:upper() == m.captured) and 1 or 2
         local cpt = pieceTypeIdx(m.captured)
-        if cpt then h = h ~ ZOBRIST.pieces[cci][PIECE_TYPES[cpt]][m.to] end
+        if cpt then h = bxor(h, ZOBRIST.pieces[cci][PIECE_TYPES[cpt]][m.to]) end
     end
 
-    -- En passant capture
     if m.flags == "ep" then
         local capSq = m.to + (st.side == "w" and 8 or -8)
         undo.captured = b[capSq]; undo.cf = capSq; b[capSq] = ""
         local epColor = st.side == "w" and 2 or 1
-        h = h ~ ZOBRIST.pieces[epColor]["P"][capSq]
+        h = bxor(h, ZOBRIST.pieces[epColor]["P"][capSq])
     end
 
-    -- Place moving piece (or promoted piece)
     local dest = m.promo ~= "" and m.promo or p
     local dci = (dest:upper() == dest) and 1 or 2
     local dpt = pieceTypeIdx(dest)
-    if dpt then h = h ~ ZOBRIST.pieces[dci][PIECE_TYPES[dpt]][m.to] end
+    if dpt then h = bxor(h, ZOBRIST.pieces[dci][PIECE_TYPES[dpt]][m.to]) end
     b[m.to] = dest
     b[m.from] = ""
 
-    -- Castling rook move
     if m.flags == "castle" then
         local rFrom, rTo
         if m.to == 62 then rFrom, rTo = 63, 61
@@ -427,12 +438,11 @@ local function makeMove(st, m)
         if rFrom then
             local rook = b[rFrom]
             local rci = (rook:upper() == rook) and 1 or 2
-            h = h ~ ZOBRIST.pieces[rci]["R"][rFrom] ~ ZOBRIST.pieces[rci]["R"][rTo]
+            h = bxor(h, bxor(ZOBRIST.pieces[rci]["R"][rFrom], ZOBRIST.pieces[rci]["R"][rTo]))
             b[rTo] = rook; b[rFrom] = ""
         end
     end
 
-    -- Update castling rights (hash)
     local c = st.castling
     local oldC = c
     if p == "K" then c = c:gsub("K", ""):gsub("Q", "")
@@ -443,21 +453,19 @@ local function makeMove(st, m)
     if m.from == 7 or m.to == 7 then c = c:gsub("k", "") end
     for _, k in ipairs({"K","Q","k","q"}) do
         if oldC:find(k, 1, true) and not c:find(k, 1, true) then
-            h = h ~ ZOBRIST.castling[k]
+            h = bxor(h, ZOBRIST.castling[k])
         end
     end
     st.castling = c
 
-    -- Update ep hash
-    if st.ep >= 0 then h = h ~ ZOBRIST.ep[st.ep % 8] end
+    if st.ep >= 0 then h = bxor(h, ZOBRIST.ep[st.ep % 8]) end
     st.ep = -1
     if m.flags == "double" then
         st.ep = m.from + (st.side == "w" and -8 or 8)
-        h = h ~ ZOBRIST.ep[st.ep % 8]
+        h = bxor(h, ZOBRIST.ep[st.ep % 8])
     end
 
-    -- Side to move toggle
-    h = h ~ ZOBRIST.side
+    h = bxor(h, ZOBRIST.side)
     st.side = enemySide(st.side)
     st.hash = h
 
@@ -483,14 +491,14 @@ local function unmakeMove(st, m, undo)
     st.castling = undo.castling; st.ep = undo.ep
 end
 
--- Null move (for null move pruning)
+-- FIX: makeNull with bxor
 local function makeNull(st)
     local undo = { side = st.side, ep = st.ep, hash = st.hash }
-    local h = st.hash
-    if st.ep >= 0 then h = h ~ ZOBRIST.ep[st.ep % 8] end
+    local h = st.hash or 0
+    if st.ep >= 0 then h = bxor(h, ZOBRIST.ep[st.ep % 8]) end
     st.ep = -1
     st.side = enemySide(st.side)
-    h = h ~ ZOBRIST.side
+    h = bxor(h, ZOBRIST.side)
     st.hash = h
     return undo
 end
@@ -1085,9 +1093,12 @@ local function summarizeThreats(attacks, side)
 end
 
 -- ============================================================
--- Brilliant detection (heuristic)
+-- FIX: isBrilliant — initialize hash if missing
 -- ============================================================
 local function isBrilliant(st, move, scoreBefore, scoreAfter)
+    -- FIX: stCurrent doesn't have hash; add it so makeMove works
+    if not st.hash then st.hash = computeHash(st) end
+
     local movingPiece = st.b[move.from]
     if not movingPiece or movingPiece == "" then return false, nil end
 
@@ -1148,9 +1159,6 @@ local function drawGameArrow(uci, color, key)
     pcall(App.board.setArrow, App.board, key, fromIdx, toIdx, color, 0.5)
 end
 
--- ============================================================
--- Session helpers
--- ============================================================
 local function liveSession()
     local s = App and App.session
     if not s then return nil end
@@ -1176,9 +1184,6 @@ local function isMyTurn(s)
     return true
 end
 
--- ============================================================
--- performMove
--- ============================================================
 local function clickSquare(boardGui, idx)
     local fr = boardGui and boardGui:FindFirstChild("S" .. tostring(idx + 1))
     if not fr or not fr:IsA("GuiObject") then return false end
