@@ -1,5 +1,8 @@
 -- ============================================================
--- ShokoEngine v7 | FIX: pawnStructureEval 0-index bug
+-- ShokoEngine v8 | Stronger engine:
+--   root alpha-beta fix, TT with 53-bit Zobrist,
+--   null move, LMR, check extension,
+--   improved eval (bishop pair, rook file, king shield)
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -39,7 +42,7 @@ local enPassant = -1
 local START_BACK = "RNBQKBNR"
 
 local function newGameState()
-    local st = { b = {}, side = "w", castling = "KQkq", ep = -1 }
+    local st = { b = {}, side = "w", castling = "KQkq", ep = -1, hash = 0 }
     for i = 0, 63 do st.b[i] = "" end
     for f = 0, 7 do
         st.b[f] = START_BACK:sub(f+1, f+1):lower()
@@ -63,17 +66,15 @@ local function stateFromFen(fen)
     for part in fen:gmatch("%S+") do table.insert(parts, part) end
     if #parts < 4 then return nil end
 
-    local st = { b = {}, side = parts[2], castling = parts[3], ep = -1 }
+    local st = { b = {}, side = parts[2], castling = parts[3], ep = -1, hash = 0 }
     for i = 0, 63 do st.b[i] = "" end
 
     local rank, file = 0, 0
     local bstr = parts[1]
     for i = 1, #bstr do
         local c = bstr:sub(i, i)
-        if c == "/" then
-            rank = rank + 1; file = 0
-        elseif c:match("%d") then
-            file = file + tonumber(c)
+        if c == "/" then rank = rank + 1; file = 0
+        elseif c:match("%d") then file = file + tonumber(c)
         else
             local idx = rank * 8 + file
             if idx >= 0 and idx < 64 then st.b[idx] = c end
@@ -87,48 +88,6 @@ local function stateFromFen(fen)
         if f and r and f >= 1 and f <= 8 and r >= 1 and r <= 8 then
             st.ep = (8 - r) * 8 + (f - 1)
         end
-    end
-    return st
-end
-
-local function stateFromUcis(ucis)
-    local st = newGameState()
-    for _, u in ipairs(ucis) do
-        if type(u) ~= "string" or #u < 4 then return nil end
-        local from, to = uciSquare(u, 1), uciSquare(u, 3)
-        if not from or not to then return nil end
-        local piece = st.b[from]
-        if piece == "" then return nil end
-        local color = piece:upper() == piece and "w" or "b"
-        local pt = piece:upper()
-
-        local captured = st.b[to]
-        st.b[to] = piece
-        st.b[from] = ""
-
-        if pt == "P" and math.abs((to % 8) - (from % 8)) == 1 and captured == "" then
-            local capSq = to + (color == "w" and 8 or -8)
-            st.b[capSq] = ""
-        end
-        if pt == "P" and math.abs(math.floor(to / 8) - math.floor(from / 8)) == 2 then
-            st.ep = from + (color == "w" and -8 or 8)
-        else
-            st.ep = -1
-        end
-        if pt == "K" and math.abs((to % 8) - (from % 8)) == 2 then
-            if to % 8 == 6 then
-                st.b[from + 1] = st.b[from + 3]; st.b[from + 3] = ""
-            elseif to % 8 == 2 then
-                st.b[from - 1] = st.b[from - 4]; st.b[from - 4] = ""
-            end
-        end
-        if #u >= 5 then
-            local pr = u:sub(5,5):lower()
-            if pr == "q" or pr == "r" or pr == "b" or pr == "n" then
-                st.b[to] = color == "w" and pr:upper() or pr
-            end
-        end
-        st.side = color == "w" and "b" or "w"
     end
     return st
 end
@@ -168,14 +127,6 @@ local function syncState()
             return true
         end
     end
-    if type(s.ucis) == "table" then
-        local st = stateFromUcis(s.ucis)
-        if st then
-            board = st.b; sideToMove = st.side
-            castling = st.castling; enPassant = st.ep
-            return true
-        end
-    end
     return false
 end
 
@@ -186,6 +137,59 @@ local function getFen()
         return boardToFen({ b = board, side = sideToMove, castling = castling, ep = enPassant })
     end
     return nil
+end
+
+-- ============================================================
+-- Zobrist Hashing (53-bit, safe for Luau doubles)
+-- ============================================================
+math.randomseed(987654321)
+local function rand53()
+    -- 27 bits * 2^26 + 26 bits = 53 bits
+    return math.random(0, 0x7FFFFFF) * 0x4000000 + math.random(0, 0x3FFFFFF)
+end
+
+local PIECE_TYPES = { "P", "N", "B", "R", "Q", "K" }
+local ZOBRIST = {
+    pieces = {},     -- pieces[colorIdx][pieceType][square]
+    side = rand53(),
+    castling = {},   -- castling[K/Q/k/q]
+    ep = {},         -- ep[file]
+}
+for ci = 1, 2 do
+    ZOBRIST.pieces[ci] = {}
+    for _, pt in ipairs(PIECE_TYPES) do
+        ZOBRIST.pieces[ci][pt] = {}
+        for s = 0, 63 do ZOBRIST.pieces[ci][pt][s] = rand53() end
+    end
+end
+for _, k in ipairs({"K","Q","k","q"}) do ZOBRIST.castling[k] = rand53() end
+for f = 0, 7 do ZOBRIST.ep[f] = rand53() end
+
+local function pieceTypeIdx(p)
+    local u = p:upper()
+    for i, pt in ipairs(PIECE_TYPES) do
+        if pt == u then return i end
+    end
+    return nil
+end
+
+-- Compute hash from scratch (used once per syncState)
+local function computeHash(st)
+    local h = 0
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p ~= "" then
+            local ci = (p:upper() == p) and 1 or 2
+            local pt = pieceTypeIdx(p)
+            if pt then h = h ~ ZOBRIST.pieces[ci][PIECE_TYPES[pt]][i] end
+        end
+    end
+    if st.side == "b" then h = h ~ ZOBRIST.side end
+    for _, k in ipairs({"K","Q","k","q"}) do
+        if st.castling:find(k, 1, true) then h = h ~ ZOBRIST.castling[k] end
+    end
+    if st.ep >= 0 then h = h ~ ZOBRIST.ep[st.ep % 8] end
+    return h
 end
 
 print("[ShokoEngine] Part 1 ready")
@@ -218,6 +222,7 @@ local function enemySide(c) return c == "w" and "b" or "w" end
 
 local function IsAttacked(st, target, bySide)
     local b = st.b
+    if target < 0 then return false end
     local tf, tr = fileOf(target), rankOf(target)
     local pr = bySide == "w" and (tr + 1) or (tr - 1)
     if pr >= 0 and pr < 8 then
@@ -377,38 +382,92 @@ local function genPseudo(st)
     return moves
 end
 
+-- makeMove with incremental Zobrist hash update
 local function makeMove(st, m)
     local b = st.b
-    local undo = { captured = b[m.to], cf = -1, castling = st.castling, ep = st.ep, moved = b[m.from] }
+    local undo = { captured = b[m.to], cf = -1, castling = st.castling, ep = st.ep, moved = b[m.from], hash = st.hash }
     local p = b[m.from]
+    local h = st.hash
+
+    -- Remove moving piece
+    local ci = (p:upper() == p) and 1 or 2
+    local pt = pieceTypeIdx(p)
+    if pt then h = h ~ ZOBRIST.pieces[ci][PIECE_TYPES[pt]][m.from] end
+
+    -- Remove captured piece (if any)
+    if m.captured ~= "" then
+        local cci = (m.captured:upper() == m.captured) and 1 or 2
+        local cpt = pieceTypeIdx(m.captured)
+        if cpt then h = h ~ ZOBRIST.pieces[cci][PIECE_TYPES[cpt]][m.to] end
+    end
+
+    -- En passant capture
     if m.flags == "ep" then
         local capSq = m.to + (st.side == "w" and 8 or -8)
         undo.captured = b[capSq]; undo.cf = capSq; b[capSq] = ""
+        local epColor = st.side == "w" and 2 or 1
+        h = h ~ ZOBRIST.pieces[epColor]["P"][capSq]
     end
-    b[m.to] = m.promo ~= "" and m.promo or p
+
+    -- Place moving piece (or promoted piece)
+    local dest = m.promo ~= "" and m.promo or p
+    local dci = (dest:upper() == dest) and 1 or 2
+    local dpt = pieceTypeIdx(dest)
+    if dpt then h = h ~ ZOBRIST.pieces[dci][PIECE_TYPES[dpt]][m.to] end
+    b[m.to] = dest
     b[m.from] = ""
+
+    -- Castling rook move
     if m.flags == "castle" then
-        if m.to == 62 then b[61] = b[63]; b[63] = ""
-        elseif m.to == 58 then b[59] = b[56]; b[56] = ""
-        elseif m.to == 6 then b[5] = b[7]; b[7] = ""
-        elseif m.to == 2 then b[3] = b[0]; b[0] = "" end
+        local rFrom, rTo
+        if m.to == 62 then rFrom, rTo = 63, 61
+        elseif m.to == 58 then rFrom, rTo = 56, 59
+        elseif m.to == 6 then rFrom, rTo = 7, 5
+        elseif m.to == 2 then rFrom, rTo = 0, 3 end
+        if rFrom then
+            local rook = b[rFrom]
+            local rci = (rook:upper() == rook) and 1 or 2
+            h = h ~ ZOBRIST.pieces[rci]["R"][rFrom] ~ ZOBRIST.pieces[rci]["R"][rTo]
+            b[rTo] = rook; b[rFrom] = ""
+        end
     end
+
+    -- Update castling rights (hash)
     local c = st.castling
+    local oldC = c
     if p == "K" then c = c:gsub("K", ""):gsub("Q", "")
     elseif p == "k" then c = c:gsub("k", ""):gsub("q", "") end
     if m.from == 56 or m.to == 56 then c = c:gsub("Q", "") end
     if m.from == 63 or m.to == 63 then c = c:gsub("K", "") end
     if m.from == 0 or m.to == 0 then c = c:gsub("q", "") end
     if m.from == 7 or m.to == 7 then c = c:gsub("k", "") end
-    st.castling = c; st.ep = -1
-    if m.flags == "double" then st.ep = m.from + (st.side == "w" and -8 or 8) end
+    for _, k in ipairs({"K","Q","k","q"}) do
+        if oldC:find(k, 1, true) and not c:find(k, 1, true) then
+            h = h ~ ZOBRIST.castling[k]
+        end
+    end
+    st.castling = c
+
+    -- Update ep hash
+    if st.ep >= 0 then h = h ~ ZOBRIST.ep[st.ep % 8] end
+    st.ep = -1
+    if m.flags == "double" then
+        st.ep = m.from + (st.side == "w" and -8 or 8)
+        h = h ~ ZOBRIST.ep[st.ep % 8]
+    end
+
+    -- Side to move toggle
+    h = h ~ ZOBRIST.side
     st.side = enemySide(st.side)
+    st.hash = h
+
     return undo
 end
 
 local function unmakeMove(st, m, undo)
     local b = st.b
     st.side = enemySide(st.side)
+    st.hash = undo.hash
     b[m.from] = undo.moved
     if undo.cf >= 0 then
         b[undo.cf] = undo.captured; b[m.to] = ""
@@ -422,6 +481,24 @@ local function unmakeMove(st, m, undo)
         elseif m.to == 2 then b[0] = b[3]; b[3] = "" end
     end
     st.castling = undo.castling; st.ep = undo.ep
+end
+
+-- Null move (for null move pruning)
+local function makeNull(st)
+    local undo = { side = st.side, ep = st.ep, hash = st.hash }
+    local h = st.hash
+    if st.ep >= 0 then h = h ~ ZOBRIST.ep[st.ep % 8] end
+    st.ep = -1
+    st.side = enemySide(st.side)
+    h = h ~ ZOBRIST.side
+    st.hash = h
+    return undo
+end
+
+local function unmakeNull(st, undo)
+    st.side = undo.side
+    st.ep = undo.ep
+    st.hash = undo.hash
 end
 
 local function legalMoves(st)
@@ -438,11 +515,15 @@ end
 print("[ShokoEngine] Part 2 ready")
 -- === END PART 2 ===
 -- ============================================================
--- Evaluation (FIXED: pawnStructureEval now uses 0-indexed tables)
+-- Improved Evaluation
 -- ============================================================
 local PAWN_ISOLATED_PENALTY = -12
 local PAWN_DOUBLED_PENALTY = -10
 local PAWN_CONNECTED_BONUS = 8
+local BISHOP_PAIR_BONUS = 30
+local ROOK_OPEN_FILE_BONUS = 15
+local ROOK_SEMI_OPEN_BONUS = 8
+local KING_SHIELD_BONUS = 8
 
 local function isEndgame(st)
     local total = 0
@@ -458,13 +539,30 @@ local function isEndgame(st)
     return total <= 13
 end
 
+local function kingShield(st, kingSq, side)
+    if kingSq < 0 then return 0 end
+    local kf = kingSq % 8
+    local kr = math.floor(kingSq / 8)
+    local dir = side == "w" and -1 or 1
+    local pawnChar = side == "w" and "P" or "p"
+    local count = 0
+    for df = -1, 1 do
+        local f = kf + df
+        if f >= 0 and f < 8 then
+            local r1 = kr + dir
+            local r2 = kr + 2 * dir
+            if r1 >= 0 and r1 < 8 and st.b[r1 * 8 + f] == pawnChar then count = count + 1
+            elseif r2 >= 0 and r2 < 8 and st.b[r2 * 8 + f] == pawnChar then count = count + 1 end
+        end
+    end
+    return count
+end
+
 local function pawnStructureEval(st)
     local score = 0
-    -- FIX: explicitly initialize 0-indexed tables
     local filesWhite, filesBlack = {}, {}
     for fi = 0, 7 do filesWhite[fi] = 0; filesBlack[fi] = 0 end
     local pawns = {}
-
     for i = 0, 63 do
         local p = st.b[i]
         if p == "P" then
@@ -475,7 +573,6 @@ local function pawnStructureEval(st)
             table.insert(pawns, {i = i, white = false, file = i % 8, rank = math.floor(i / 8)})
         end
     end
-
     for f = 0, 7 do
         if filesWhite[f] > 1 then score = score + PAWN_DOUBLED_PENALTY * (filesWhite[f] - 1) end
         if filesBlack[f] > 1 then score = score - PAWN_DOUBLED_PENALTY * (filesBlack[f] - 1) end
@@ -486,7 +583,6 @@ local function pawnStructureEval(st)
             score = score - PAWN_ISOLATED_PENALTY
         end
     end
-
     for i = 1, #pawns do
         for j = i + 1, #pawns do
             local a, b = pawns[i], pawns[j]
@@ -495,12 +591,15 @@ local function pawnStructureEval(st)
             end
         end
     end
-    return score
+    return score, filesWhite, filesBlack
 end
 
 local function evaluate(st)
     local score, b = 0, st.b
     local endgame = isEndgame(st)
+    local whiteBishops, blackBishops = 0, 0
+    local whiteRooks, blackRooks = {}, {}
+
     for i = 0, 63 do
         local p = b[i]
         if p ~= "" then
@@ -510,10 +609,41 @@ local function evaluate(st)
             local idx = w and i or ((7 - math.floor(i / 8)) * 8 + (i % 8))
             local v = VALUES[u] + (tbl and tbl[idx] or 0)
             if w then score = score + v else score = score - v end
+            if u == "B" then
+                if w then whiteBishops = whiteBishops + 1 else blackBishops = blackBishops + 1 end
+            elseif u == "R" then
+                if w then table.insert(whiteRooks, i) else table.insert(blackRooks, i) end
+            end
         end
     end
-    local ps = pawnStructureEval(st)
+
+    -- Bishop pair
+    if whiteBishops >= 2 then score = score + BISHOP_PAIR_BONUS end
+    if blackBishops >= 2 then score = score - BISHOP_PAIR_BONUS end
+
+    -- Pawn structure (also gives us file counts for rook eval)
+    local ps, filesW, filesB = pawnStructureEval(st)
     score = score + (st.side == "w" and ps or -ps)
+
+    -- Rook on open/semi-open file
+    for _, rSq in ipairs(whiteRooks) do
+        local f = rSq % 8
+        if filesW[f] == 0 and filesB[f] == 0 then score = score + ROOK_OPEN_FILE_BONUS
+        elseif filesW[f] == 0 then score = score + ROOK_SEMI_OPEN_BONUS end
+    end
+    for _, rSq in ipairs(blackRooks) do
+        local f = rSq % 8
+        if filesW[f] == 0 and filesB[f] == 0 then score = score - ROOK_OPEN_FILE_BONUS
+        elseif filesB[f] == 0 then score = score - ROOK_SEMI_OPEN_BONUS end
+    end
+
+    -- King shield (only in non-endgame)
+    if not endgame then
+        local wShield = kingShield(st, findKing(st, "w"), "w")
+        local bShield = kingShield(st, findKing(st, "b"), "b")
+        score = score + wShield * KING_SHIELD_BONUS - bShield * KING_SHIELD_BONUS
+    end
+
     return st.side == "w" and score or -score
 end
 
@@ -530,9 +660,7 @@ local function quiescence(st, alpha, beta, depthLeft)
     local moves = genPseudo(st)
     local captures = {}
     for _, m in ipairs(moves) do
-        if m.captured ~= "" or m.promo ~= "" then
-            table.insert(captures, m)
-        end
+        if m.captured ~= "" or m.promo ~= "" then table.insert(captures, m) end
     end
     table.sort(captures, function(a, b)
         local va = a.captured ~= "" and VALUES[a.captured:upper()] or 0
@@ -559,7 +687,45 @@ local function quiescence(st, alpha, beta, depthLeft)
 end
 
 -- ============================================================
--- Search
+-- Transposition Table (53-bit Zobrist — safe)
+-- ============================================================
+local TT_SIZE = 100000
+local TT = {}
+local TT_EXACT = 1
+local TT_LOWER = 2
+local TT_UPPER = 3
+local ttCount = 0
+
+local function ttClear()
+    TT = {}
+    ttCount = 0
+end
+
+local function ttStore(hash, depth, score, flag, move)
+    if ttCount >= TT_SIZE then
+        -- Evict: keep every other entry
+        local newTT, kept = {}, 0
+        for k, v in pairs(TT) do
+            if kept % 2 == 0 then newTT[k] = v; kept = kept + 1 end
+        end
+        TT = newTT
+        ttCount = kept
+    end
+    if TT[hash] == nil then ttCount = ttCount + 1 end
+    TT[hash] = { depth = depth, score = score, flag = flag, move = move }
+end
+
+local function ttProbe(hash, depth, alpha, beta)
+    local e = TT[hash]
+    if not e or e.depth < depth then return nil, e and e.move or nil end
+    if e.flag == TT_EXACT then return e.score, e.move end
+    if e.flag == TT_LOWER and e.score >= beta then return e.score, e.move end
+    if e.flag == TT_UPPER and e.score <= alpha then return e.score, e.move end
+    return nil, e.move
+end
+
+-- ============================================================
+-- Main Search: TT + null move + LMR + check extension
 -- ============================================================
 local killers = {}
 local history = {}
@@ -568,7 +734,8 @@ local function sameMove(a, b)
     return a and b and a.from == b.from and a.to == b.to and a.promo == b.promo
 end
 
-local function scoreMove(m, depth)
+local function scoreMove(m, depth, ttMove)
+    if ttMove and sameMove(m, ttMove) then return 2000000 end
     if m.captured ~= "" then
         local victim = VALUES[m.captured:upper()] or 0
         return 1000000 + victim * 10
@@ -586,33 +753,81 @@ local function scoreMove(m, depth)
     return h
 end
 
-local function search(st, depth, alpha, beta)
-    if depth == 0 then
+local function search(st, depth, alpha, beta, allowNull)
+    if allowNull == nil then allowNull = true end
+
+    local mySide = st.side
+    local inCheck = IsAttacked(st, findKing(st, mySide), enemySide(mySide))
+
+    -- Check extension at leaf
+    if depth == 0 and inCheck then
+        depth = 1
+    end
+
+    if depth <= 0 then
         return quiescence(st, alpha, beta, 4)
+    end
+
+    -- TT probe
+    local ttScore, ttMove = ttProbe(st.hash, depth, alpha, beta)
+    if ttScore then return ttScore end
+
+    local alphaOrig = alpha
+
+    -- Null move pruning
+    if allowNull and not inCheck and depth >= 3 and not isEndgame(st) then
+        local nullUndo = makeNull(st)
+        local nullScore = -search(st, depth - 3, -beta, -beta + 1, false)
+        unmakeNull(st, nullUndo)
+        if nullScore >= beta then
+            return beta
+        end
     end
 
     local moves = genPseudo(st)
     table.sort(moves, function(a, b)
-        return scoreMove(a, depth) > scoreMove(b, depth)
+        return scoreMove(a, depth, ttMove) > scoreMove(b, depth, ttMove)
     end)
 
-    local best, mySide = -math.huge, st.side
+    local best, bestMove = -math.huge, nil
     local legalCount = 0
+    local moveCount = 0
 
     for _, m in ipairs(moves) do
+        moveCount = moveCount + 1
+        local isQuiet = m.captured == "" and m.promo == ""
         local undo = makeMove(st, m)
+
         if not IsAttacked(st, findKing(st, mySide), st.side) then
             legalCount = legalCount + 1
-            local score = -search(st, depth - 1, -beta, -alpha)
+
+            -- LMR: reduce quiet moves late in the list
+            local reduction = 0
+            if depth >= 3 and isQuiet and moveCount > 3 and not inCheck then
+                reduction = 1
+                if moveCount > 6 then reduction = 2 end
+            end
+
+            local score
+            if reduction > 0 then
+                score = -search(st, depth - 1 - reduction, -beta, -alpha, true)
+                -- Re-search at full depth if it beats alpha
+                if score > alpha then
+                    score = -search(st, depth - 1, -beta, -alpha, true)
+                end
+            else
+                score = -search(st, depth - 1, -beta, -alpha, true)
+            end
+
             unmakeMove(st, m, undo)
-            if score > best then best = score end
+
+            if score > best then best = score; bestMove = m end
             if score > alpha then alpha = score end
+
             if alpha >= beta then
-                if m.captured == "" and m.promo == "" then
+                if isQuiet then
                     local k = killers[depth] or { nil, nil }
-                    if not sameMove(k[1], m) then
-                        k[2] = k[1]; k[1] = m
-                    end
+                    if not sameMove(k[1], m) then k[2] = k[1]; k[1] = m end
                     killers[depth] = k
                     history[m.from] = history[m.from] or {}
                     history[m.from][m.to] = (history[m.from][m.to] or 0) + depth * depth
@@ -625,12 +840,20 @@ local function search(st, depth, alpha, beta)
     end
 
     if legalCount == 0 then
-        if IsAttacked(st, findKing(st, mySide), st.side) then
-            return -100000 + (10 - depth)
+        if inCheck then
+            return -100000 + (10 - depth)  -- checkmate
         else
-            return 0
+            return 0  -- stalemate
         end
     end
+
+    -- Store in TT
+    local flag
+    if best <= alphaOrig then flag = TT_UPPER
+    elseif best >= beta then flag = TT_LOWER
+    else flag = TT_EXACT end
+    ttStore(st.hash, depth, best, flag, bestMove)
+
     return best
 end
 
@@ -681,9 +904,6 @@ local function moveToUciStr(move)
     return fromStr .. toStr .. promo
 end
 
--- ============================================================
--- Bot wrapper
--- ============================================================
 local function tryBot(module, fen, movesTable, maxDepth)
     if not module then return nil, nil end
     local fns = {"analyse", "think", "getBestMove", "findBest", "search", "compute", "solve"}
@@ -702,15 +922,13 @@ local function tryBot(module, fen, movesTable, maxDepth)
 end
 
 -- ============================================================
--- getBestMove with blacklist
+-- getBestMove: FIXED root alpha-beta + TT-reset per search
 -- ============================================================
 local function getBestMove(fen, movesTable, maxDepth, blacklist)
     local bestUci, score
 
     bestUci, score = tryBot(Bot, fen, movesTable, maxDepth)
-    if not bestUci then
-        bestUci, score = tryBot(VortexBot, fen, movesTable, maxDepth)
-    end
+    if not bestUci then bestUci, score = tryBot(VortexBot, fen, movesTable, maxDepth) end
 
     if bestUci then
         local move = uciToMove(bestUci)
@@ -718,14 +936,10 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
             if syncState() then
                 local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
                 local legal = legalMoves(st)
-                local found = false
                 for _, lm in ipairs(legal) do
-                    if lm.from == move.from and lm.to == move.to then
-                        found = true; break
-                    end
+                    if lm.from == move.from and lm.to == move.to then return move, score end
                 end
-                if found then return move, score
-                else warn("[ShokoEngine] Bot move rejected as illegal:", bestUci) end
+                warn("[ShokoEngine] Bot move rejected:", bestUci)
             else
                 return move, score
             end
@@ -734,46 +948,59 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
 
     syncState()
     local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+    st.hash = computeHash(st)
     local moves = legalMoves(st)
 
     if blacklist and next(blacklist) ~= nil then
         local filtered = {}
         for _, m in ipairs(moves) do
-            local uci = moveToUciStr(m)
-            if not blacklist[uci] then table.insert(filtered, m) end
+            if not blacklist[moveToUciStr(m)] then table.insert(filtered, m) end
         end
-        if #filtered > 0 then moves = filtered
-        else warn("[ShokoEngine] All moves blacklisted — clearing") end
+        if #filtered > 0 then moves = filtered end
     end
 
     if #moves == 0 then return nil end
 
+    -- Fresh search state
     killers = {}
     history = {}
-    maxDepth = maxDepth or 3
+    ttClear()  -- fresh TT per move search (avoids stale entries across games)
+
+    maxDepth = maxDepth or 5  -- was 3; can go deeper thanks to fixed root alpha-beta
     local bestMove = moves[1]
     local bestScore = -math.huge
     local timeBudget = 2.5
     local startTime = os.clock()
+    local completedDepth = 0
 
     for depth = 1, maxDepth do
         local depthBest, depthScore = nil, -math.huge
         local timedOut = false
+        local alpha = -math.huge  -- CRITICAL FIX: use alpha-beta at root
+
         for _, m in ipairs(moves) do
             local undo = makeMove(st, m)
-            local s = -search(st, depth - 1, -math.huge, math.huge)
+            local s = -search(st, depth - 1, -math.huge, -alpha, true)
             unmakeMove(st, m, undo)
-            if s > depthScore then depthScore = s; depthBest = m end
+            if s > alpha then
+                alpha = s
+                depthBest = m
+                depthScore = s
+            end
             if os.clock() - startTime > timeBudget then timedOut = true; break end
         end
+
         if depthBest and not timedOut then
             bestMove = depthBest; bestScore = depthScore
+            completedDepth = depth
+            print(string.format("[ShokoEngine] depth %d complete, best=%s score=%d",
+                depth, moveToUciStr(bestMove), math.floor(bestScore)))
         else
             break
         end
     end
 
-    return bestMove, bestScore
+    return bestMove, bestScore, completedDepth
 end
 
 print("[ShokoEngine] Part 3 ready")
@@ -822,8 +1049,7 @@ local function findAttacks(st, bySide)
                     while nf >= 0 and nf < 8 and nr >= 0 and nr < 8 do
                         local t = nr * 8 + nf
                         local tp = b[t]
-                        if tp == "" then
-                            nf = nf + d[1]; nr = nr + d[2]
+                        if tp == "" then nf = nf + d[1]; nr = nr + d[2]
                         else
                             if colorOf(tp) ~= bySide then addAttack(t) end
                             break
@@ -859,26 +1085,23 @@ local function summarizeThreats(attacks, side)
 end
 
 -- ============================================================
--- Brilliant detection (heuristic — sacrificial attack)
+-- Brilliant detection (heuristic)
 -- ============================================================
 local function isBrilliant(st, move, scoreBefore, scoreAfter)
-    local sideUs = st.side
     local movingPiece = st.b[move.from]
     if not movingPiece or movingPiece == "" then return false, nil end
-    local movingValue = VALUES[movingPiece:upper()] or 0
 
     local capturedValue = 0
     if move.captured ~= "" then
         capturedValue = VALUES[move.captured:upper()] or 0
     end
 
-    -- Apply move to see destination and check if opponent attacks it
     local undo = makeMove(st, move)
     local pieceAtDest = st.b[move.to]
     local destValue = pieceAtDest ~= "" and (VALUES[pieceAtDest:upper()] or 0) or 0
     local destAttacked = IsAttacked(st, move.to, st.side)
     local oppKing = findKing(st, st.side)
-    local oppInCheck = oppKing >= 0 and IsAttacked(st, oppKing, sideUs)
+    local oppInCheck = oppKing >= 0 and IsAttacked(st, oppKing, st.side)
     unmakeMove(st, move, undo)
 
     if not destAttacked then return false, nil end
@@ -912,9 +1135,7 @@ end
 
 local function clearGameArrows()
     if App and App.board and type(App.board.setArrow) == "function" then
-        for _, key in pairs(ARROW_KEYS) do
-            pcall(App.board.setArrow, App.board, key, nil)
-        end
+        for _, key in pairs(ARROW_KEYS) do pcall(App.board.setArrow, App.board, key, nil) end
     end
 end
 
@@ -950,9 +1171,7 @@ local function isMyTurn(s)
     local me = s.myColor or s.color or s.playerColor or s.me
     if side and me then return side == me end
     if type(s.ucis) == "table" and me then
-        local ply = #s.ucis
-        local sideToMove = (ply % 2 == 0) and "w" or "b"
-        return sideToMove == me
+        return ((#s.ucis % 2 == 0) and "w" or "b") == me
     end
     return true
 end
@@ -1005,6 +1224,8 @@ local function performMove(move)
     return false
 end
 
+print("[ShokoEngine] Part 4 ready")
+-- === END PART 4 ===
 -- ============================================================
 -- GUI
 -- ============================================================
@@ -1115,7 +1336,6 @@ local function makeButton(text, baseColor, xOff)
     btn.Active = true
     btn.Parent = panel
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-
     btn.MouseEnter:Connect(function()
         TweenService:Create(btn, TweenInfo.new(0.15),
             { BackgroundColor3 = baseColor:Lerp(Color3.new(1, 1, 1), 0.12) }):Play()
@@ -1131,7 +1351,7 @@ local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
 local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 152)
 
 -- ============================================================
--- AutoPlay
+-- AutoPlay with verification + blacklist
 -- ============================================================
 local autoPlay = false
 local lastPly = -1
@@ -1166,7 +1386,6 @@ local function autoPlayTick()
 
     if ply == lastPly then return end
     if not isMyTurn(s) then return end
-
     for p in pairs(failedMoves) do
         if p < ply - 3 then failedMoves[p] = nil end
     end
@@ -1182,7 +1401,7 @@ local function autoPlayTick()
     local scoreBefore = evaluate(stCurrent)
 
     local blacklist = failedMoves[ply] or {}
-    local myMove, score = getBestMove(fen, s.moves or {}, 3, blacklist)
+    local myMove, score = getBestMove(fen, s.moves or {}, 5, blacklist)
     if not myMove then warn("[auto] no move"); return end
 
     local brilliant, reason = isBrilliant(stCurrent, myMove, scoreBefore, score)
@@ -1235,7 +1454,7 @@ local function findAndDraw()
     local stCurrent = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     local scoreBefore = evaluate(stCurrent)
 
-    local myMove, score = getBestMove(fen, s.moves or {}, 3)
+    local myMove, score, depth = getBestMove(fen, s.moves or {}, 5)
     if not myMove then status.Text = "No move"; return end
 
     local brilliant, reason = isBrilliant(stCurrent, myMove, scoreBefore, score)
@@ -1264,7 +1483,7 @@ local function findAndDraw()
 
     clearGameArrows()
     drawGameArrow(myUci, brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
-    status.Text = brilliant and "BRILLIANT found!" or "Best found"
+    status.Text = "depth " .. (depth or "?") .. " — " .. (brilliant and "BRILLIANT!" or "Best found")
 end
 
 findBtn.Activated:Connect(function()
@@ -1296,4 +1515,4 @@ task.spawn(function()
 end)
 
 print("[ShokoEngine] LOADED! Panel top-left.")
--- === END PART 4 ===
+-- === END PART 5 ===
