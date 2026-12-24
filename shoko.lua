@@ -1,5 +1,5 @@
 -- ============================================================
--- ShokoEngine v8.2 | FIX: lenient FEN + ucis fallback
+-- ShokoEngine v8.3 | FIX: empty ucis = starting position
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -57,7 +57,7 @@ local function uciSquare(u, pos)
     return (8 - r) * 8 + f
 end
 
--- FIX: accept 3+ fields, default side "w", default castling ""
+-- Lenient FEN parser: accepts 3+ fields, defaults side "w", castling ""
 local function stateFromFen(fen)
     if type(fen) ~= "string" or #fen < 10 then return nil end
     local parts = {}
@@ -98,7 +98,7 @@ local function stateFromFen(fen)
     return st
 end
 
--- FIX: restored — required fallback when FEN isn't reliable
+-- FIX: handles empty table (starting position)
 local function stateFromUcis(ucis)
     if type(ucis) ~= "table" then return nil end
     local st = newGameState()
@@ -167,7 +167,7 @@ local function boardToFen(st)
     return table.concat(rows, "/") .. " " .. st.side .. " " .. c .. " " .. epStr .. " 0 1"
 end
 
--- FIX: FEN-first (multiple field names), ucis-fallback, one-time diagnostic
+-- FIX: syncState accepts empty ucis (= starting position)
 local _diagDone = false
 local function syncState(verbose)
     local s = App.session
@@ -181,7 +181,7 @@ local function syncState(verbose)
         local keys = {}
         for k, v in pairs(s) do
             if type(v) ~= "table" then
-                table.insert(keys, k .. "=" .. tostring(v):sub(1, 60))
+                table.insert(keys, k .. "=" .. tostring(v):sub(1, 40))
             else
                 table.insert(keys, k .. "=<table>")
             end
@@ -189,7 +189,7 @@ local function syncState(verbose)
         print("[ShokoEngine] session fields: " .. table.concat(keys, ", "))
     end
 
-    local fenStr = s.fen or s.FEN or s.fenString or s.board
+    local fenStr = s.fen or s.FEN or s.fenString or s.FENString
     if type(fenStr) == "string" and #fenStr >= 10 then
         local st = stateFromFen(fenStr)
         if st then
@@ -202,7 +202,8 @@ local function syncState(verbose)
         end
     end
 
-    if type(s.ucis) == "table" and #s.ucis > 0 then
+    -- Try ucis — EVEN IF EMPTY (empty table = starting position)
+    if type(s.ucis) == "table" then
         local st = stateFromUcis(s.ucis)
         if st then
             board = st.b; sideToMove = st.side
@@ -210,18 +211,18 @@ local function syncState(verbose)
             if verbose then print("[ShokoEngine] sync via ucis, " .. #s.ucis .. " moves") end
             return true
         elseif verbose then
-            warn("[ShokoEngine] ucis parse failed")
+            warn("[ShokoEngine] ucis parse failed, " .. #s.ucis .. " entries")
         end
     end
 
-    if verbose then warn("[ShokoEngine] no FEN and no ucis") end
+    if verbose then warn("[ShokoEngine] sync failed: no FEN, no ucis") end
     return false
 end
 
 local function getFen()
     local s = App.session
     if s then
-        local fenStr = s.fen or s.FEN or s.fenString or s.board
+        local fenStr = s.fen or s.FEN or s.fenString or s.FENString
         if type(fenStr) == "string" and #fenStr >= 10 then return fenStr end
     end
     if syncState() then
