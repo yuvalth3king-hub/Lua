@@ -1,7 +1,5 @@
 -- ============================================================
--- ShokoEngine v6 | FEN-direct, pcall-safe, no-TT,
---                  move verification + blacklist,
---                  threat detection + brilliant moves
+-- ShokoEngine v7 | FIX: pawnStructureEval 0-index bug
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -38,7 +36,6 @@ for i = 0, 63 do board[i] = "" end
 local sideToMove = "w"
 local castling = "KQkq"
 local enPassant = -1
-
 local START_BACK = "RNBQKBNR"
 
 local function newGameState()
@@ -74,8 +71,7 @@ local function stateFromFen(fen)
     for i = 1, #bstr do
         local c = bstr:sub(i, i)
         if c == "/" then
-            rank = rank + 1
-            file = 0
+            rank = rank + 1; file = 0
         elseif c:match("%d") then
             file = file + tonumber(c)
         else
@@ -164,25 +160,19 @@ end
 local function syncState()
     local s = App.session
     if not s then return false end
-
     if type(s.fen) == "string" and #s.fen > 10 then
         local st = stateFromFen(s.fen)
         if st then
-            board = st.b
-            sideToMove = st.side
-            castling = st.castling
-            enPassant = st.ep
+            board = st.b; sideToMove = st.side
+            castling = st.castling; enPassant = st.ep
             return true
         end
     end
-
     if type(s.ucis) == "table" then
         local st = stateFromUcis(s.ucis)
         if st then
-            board = st.b
-            sideToMove = st.side
-            castling = st.castling
-            enPassant = st.ep
+            board = st.b; sideToMove = st.side
+            castling = st.castling; enPassant = st.ep
             return true
         end
     end
@@ -191,9 +181,7 @@ end
 
 local function getFen()
     local s = App.session
-    if s and type(s.fen) == "string" and #s.fen > 10 then
-        return s.fen
-    end
+    if s and type(s.fen) == "string" and #s.fen > 10 then return s.fen end
     if syncState() then
         return boardToFen({ b = board, side = sideToMove, castling = castling, ep = enPassant })
     end
@@ -450,7 +438,7 @@ end
 print("[ShokoEngine] Part 2 ready")
 -- === END PART 2 ===
 -- ============================================================
--- Evaluation (pawn structure + endgame)
+-- Evaluation (FIXED: pawnStructureEval now uses 0-indexed tables)
 -- ============================================================
 local PAWN_ISOLATED_PENALTY = -12
 local PAWN_DOUBLED_PENALTY = -10
@@ -472,8 +460,11 @@ end
 
 local function pawnStructureEval(st)
     local score = 0
-    local filesWhite, filesBlack = {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}
+    -- FIX: explicitly initialize 0-indexed tables
+    local filesWhite, filesBlack = {}, {}
+    for fi = 0, 7 do filesWhite[fi] = 0; filesBlack[fi] = 0 end
     local pawns = {}
+
     for i = 0, 63 do
         local p = st.b[i]
         if p == "P" then
@@ -484,6 +475,7 @@ local function pawnStructureEval(st)
             table.insert(pawns, {i = i, white = false, file = i % 8, rank = math.floor(i / 8)})
         end
     end
+
     for f = 0, 7 do
         if filesWhite[f] > 1 then score = score + PAWN_DOUBLED_PENALTY * (filesWhite[f] - 1) end
         if filesBlack[f] > 1 then score = score - PAWN_DOUBLED_PENALTY * (filesBlack[f] - 1) end
@@ -494,6 +486,7 @@ local function pawnStructureEval(st)
             score = score - PAWN_ISOLATED_PENALTY
         end
     end
+
     for i = 1, #pawns do
         for j = i + 1, #pawns do
             local a, b = pawns[i], pawns[j]
@@ -566,7 +559,7 @@ local function quiescence(st, alpha, beta, depthLeft)
 end
 
 -- ============================================================
--- Search (no TT)
+-- Search
 -- ============================================================
 local killers = {}
 local history = {}
@@ -618,8 +611,7 @@ local function search(st, depth, alpha, beta)
                 if m.captured == "" and m.promo == "" then
                     local k = killers[depth] or { nil, nil }
                     if not sameMove(k[1], m) then
-                        k[2] = k[1]
-                        k[1] = m
+                        k[2] = k[1]; k[1] = m
                     end
                     killers[depth] = k
                     history[m.from] = history[m.from] or {}
@@ -689,6 +681,9 @@ local function moveToUciStr(move)
     return fromStr .. toStr .. promo
 end
 
+-- ============================================================
+-- Bot wrapper
+-- ============================================================
 local function tryBot(module, fen, movesTable, maxDepth)
     if not module then return nil, nil end
     local fns = {"analyse", "think", "getBestMove", "findBest", "search", "compute", "solve"}
@@ -706,6 +701,9 @@ local function tryBot(module, fen, movesTable, maxDepth)
     return nil, nil
 end
 
+-- ============================================================
+-- getBestMove with blacklist
+-- ============================================================
 local function getBestMove(fen, movesTable, maxDepth, blacklist)
     local bestUci, score
 
@@ -723,15 +721,11 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
                 local found = false
                 for _, lm in ipairs(legal) do
                     if lm.from == move.from and lm.to == move.to then
-                        found = true
-                        break
+                        found = true; break
                     end
                 end
-                if found then
-                    return move, score
-                else
-                    warn("[ShokoEngine] Bot move rejected as illegal:", bestUci)
-                end
+                if found then return move, score
+                else warn("[ShokoEngine] Bot move rejected as illegal:", bestUci) end
             else
                 return move, score
             end
@@ -746,15 +740,10 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
         local filtered = {}
         for _, m in ipairs(moves) do
             local uci = moveToUciStr(m)
-            if not blacklist[uci] then
-                table.insert(filtered, m)
-            end
+            if not blacklist[uci] then table.insert(filtered, m) end
         end
-        if #filtered > 0 then
-            moves = filtered
-        else
-            warn("[ShokoEngine] All moves blacklisted — clearing")
-        end
+        if #filtered > 0 then moves = filtered
+        else warn("[ShokoEngine] All moves blacklisted — clearing") end
     end
 
     if #moves == 0 then return nil end
@@ -774,18 +763,11 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
             local undo = makeMove(st, m)
             local s = -search(st, depth - 1, -math.huge, math.huge)
             unmakeMove(st, m, undo)
-            if s > depthScore then
-                depthScore = s
-                depthBest = m
-            end
-            if os.clock() - startTime > timeBudget then
-                timedOut = true
-                break
-            end
+            if s > depthScore then depthScore = s; depthBest = m end
+            if os.clock() - startTime > timeBudget then timedOut = true; break end
         end
         if depthBest and not timedOut then
-            bestMove = depthBest
-            bestScore = depthScore
+            bestMove = depthBest; bestScore = depthScore
         else
             break
         end
@@ -797,42 +779,26 @@ end
 print("[ShokoEngine] Part 3 ready")
 -- === END PART 3 ===
 -- ============================================================
--- Threat Detection + Brilliant Detection
+-- Threat Detection
 -- ============================================================
-local function materialCount(st, side)
-    local total = 0
-    for i = 0, 63 do
-        local p = st.b[i]
-        if p ~= "" and colorOf(p) == side then
-            local u = p:upper()
-            total = total + (VALUES[u] or 0)
-        end
-    end
-    return total
-end
-
 local function findAttacks(st, bySide)
     local b, attacks = st.b, {}
-    local mySide = bySide
-
     for i = 0, 63 do
         local p = b[i]
-        if p ~= "" and colorOf(p) == mySide then
+        if p ~= "" and colorOf(p) == bySide then
             local u, f, r = p:upper(), i % 8, math.floor(i / 8)
             local function addAttack(t)
                 if t < 0 or t > 63 then return end
                 local tp = b[t]
-                if tp ~= "" and colorOf(tp) ~= mySide then
+                if tp ~= "" and colorOf(tp) ~= bySide then
                     table.insert(attacks, {
-                        square = t, piece = tp,
-                        attacker = p, attackerSquare = i,
-                        value = VALUES[tp:upper()] or 0
+                        square = t, piece = tp, attacker = p,
+                        attackerSquare = i, value = VALUES[tp:upper()] or 0
                     })
                 end
             end
-
             if u == "P" then
-                local dir = mySide == "w" and -1 or 1
+                local dir = bySide == "w" and -1 or 1
                 for _, df in ipairs({-1, 1}) do
                     local nf = f + df
                     if nf >= 0 and nf < 8 then addAttack((r + dir) * 8 + nf) end
@@ -859,7 +825,7 @@ local function findAttacks(st, bySide)
                         if tp == "" then
                             nf = nf + d[1]; nr = nr + d[2]
                         else
-                            if colorOf(tp) ~= mySide then addAttack(t) end
+                            if colorOf(tp) ~= bySide then addAttack(t) end
                             break
                         end
                     end
@@ -879,50 +845,53 @@ local function totalThreatValue(st, side)
     return total, attacks
 end
 
-local function isBrilliant(st, move, scoreBefore, scoreAfter)
-    local sideBefore = st.side
-    local matBefore = materialCount(st, sideBefore)
-    local undo = makeMove(st, move)
-    local matAfter = materialCount(st, sideBefore)
-    local materialLost = matBefore - matAfter
-
-    local capturedValue = 0
-    if move.captured ~= "" then
-        capturedValue = VALUES[move.captured:upper()] or 0
-    end
-    local netSacrifice = materialLost - capturedValue
-
-    local oppSide = enemySide(sideBefore)
-    local oppKing = findKing(st, oppSide)
-    local oppInCheck = oppKing >= 0 and IsAttacked(st, oppKing, sideBefore)
-
-    unmakeMove(st, move, undo)
-
-    if netSacrifice < 200 then return false, nil end
-
-    if scoreAfter and scoreBefore then
-        if scoreAfter >= scoreBefore - 50 then
-            return true, "sacrifice paid off"
-        end
-    end
-    if oppInCheck then
-        return true, "sacrifice with check"
-    end
-    return false, nil
-end
-
 local function summarizeThreats(attacks, side)
     local best, bestVal = nil, 0
     for _, a in ipairs(attacks) do
         if colorOf(a.piece) == side and a.value > bestVal then
-            best = a
-            bestVal = a.value
+            best = a; bestVal = a.value
         end
     end
     if not best then return nil end
     local u = best.piece:upper()
     local names = { P="pawn", N="knight", B="bishop", R="rook", Q="queen", K="king" }
     return "⚠️ " .. (names[u] or "piece") .. " threatened"
+end
+
+-- ============================================================
+-- Brilliant detection (heuristic — sacrificial attack)
+-- ============================================================
+local function isBrilliant(st, move, scoreBefore, scoreAfter)
+    local sideUs = st.side
+    local movingPiece = st.b[move.from]
+    if not movingPiece or movingPiece == "" then return false, nil end
+    local movingValue = VALUES[movingPiece:upper()] or 0
+
+    local capturedValue = 0
+    if move.captured ~= "" then
+        capturedValue = VALUES[move.captured:upper()] or 0
+    end
+
+    -- Apply move to see destination and check if opponent attacks it
+    local undo = makeMove(st, move)
+    local pieceAtDest = st.b[move.to]
+    local destValue = pieceAtDest ~= "" and (VALUES[pieceAtDest:upper()] or 0) or 0
+    local destAttacked = IsAttacked(st, move.to, st.side)
+    local oppKing = findKing(st, st.side)
+    local oppInCheck = oppKing >= 0 and IsAttacked(st, oppKing, sideUs)
+    unmakeMove(st, move, undo)
+
+    if not destAttacked then return false, nil end
+    local potentialLoss = destValue - capturedValue
+    if potentialLoss < 200 then return false, nil end
+
+    if scoreBefore and scoreAfter and scoreAfter >= scoreBefore - 100 then
+        return true, "sacrifice with compensation"
+    end
+    if oppInCheck then
+        return true, "sacrifice with check"
+    end
+    return false, nil
 end
 
 -- ============================================================
@@ -971,32 +940,28 @@ end
 
 local function isMyTurn(s)
     if not s then return false end
-
     if type(s.isMyTurn) == "function" then
         local ok, res = pcall(s.isMyTurn, s)
         if ok and type(res) == "boolean" then return res end
     end
     if type(s.isMyTurn) == "boolean" then return s.isMyTurn end
     if type(s.myTurn) == "boolean" then return s.myTurn end
-
     local side = s.side or s.turn or s.sideToMove
     local me = s.myColor or s.color or s.playerColor or s.me
     if side and me then return side == me end
-
     if type(s.ucis) == "table" and me then
         local ply = #s.ucis
         local sideToMove = (ply % 2 == 0) and "w" or "b"
         return sideToMove == me
     end
-
     return true
 end
 
 -- ============================================================
 -- performMove
 -- ============================================================
-local function clickSquare(board, idx)
-    local fr = board and board:FindFirstChild("S" .. tostring(idx + 1))
+local function clickSquare(boardGui, idx)
+    local fr = boardGui and boardGui:FindFirstChild("S" .. tostring(idx + 1))
     if not fr or not fr:IsA("GuiObject") then return false end
     local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
     local x, y = ap.X + as.X / 2, ap.Y + as.Y / 2
@@ -1023,9 +988,7 @@ local function performMove(move)
         warn("[ShokoEngine] App.onBoardMove not found")
     else
         local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
-        if not ok then
-            ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId)
-        end
+        if not ok then ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId) end
         if ok and res ~= false then return true end
     end
 
@@ -1042,8 +1005,6 @@ local function performMove(move)
     return false
 end
 
-print("[ShokoEngine] Part 4 ready")
--- === END PART 4 ===
 -- ============================================================
 -- GUI
 -- ============================================================
@@ -1170,7 +1131,7 @@ local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
 local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 152)
 
 -- ============================================================
--- AutoPlay with verification + blacklist + anti-cheat delay
+-- AutoPlay
 -- ============================================================
 local autoPlay = false
 local lastPly = -1
@@ -1190,17 +1151,14 @@ local function autoPlayTick()
     if moveState == "confirming" then
         if ply >= attemptedPly + 1 then
             print("[auto] confirmed at ply", ply)
-            moveState = "idle"
-            attemptedUci = nil
+            moveState = "idle"; attemptedUci = nil
             return
         end
         if os.clock() - attemptedAt > 2.5 then
             warn("[auto] move FAILED:", attemptedUci, "at ply", attemptedPly)
             failedMoves[attemptedPly] = failedMoves[attemptedPly] or {}
             failedMoves[attemptedPly][attemptedUci] = true
-            moveState = "idle"
-            attemptedUci = nil
-            lastPly = -1
+            moveState = "idle"; attemptedUci = nil; lastPly = -1
             return
         end
         return
@@ -1219,7 +1177,7 @@ local function autoPlayTick()
     if not fen then warn("[auto] no FEN"); return end
 
     local stCurrent = { b = board, side = sideToMove, castling = castling, ep = enPassant }
-    local threatVal, threatList = totalThreatValue(stCurrent, sideToMove)
+    local _, threatList = totalThreatValue(stCurrent, sideToMove)
     local threatText = summarizeThreats(threatList, sideToMove)
     local scoreBefore = evaluate(stCurrent)
 
@@ -1239,15 +1197,13 @@ local function autoPlayTick()
     end
 
     myMoveLabel.Text = (badge ~= "" and badge .. "  —  " or "") .. myUci
-    myMoveLabel.TextColor3 = brilliant
-        and Color3.fromRGB(255, 215, 0)
+    myMoveLabel.TextColor3 = brilliant and Color3.fromRGB(255, 215, 0)
         or (threatText and Color3.fromRGB(255, 160, 80) or Color3.fromRGB(120, 225, 140))
 
     local _, oppThreatList = totalThreatValue(stCurrent, enemySide(sideToMove))
     local oppThreatText = summarizeThreats(oppThreatList, enemySide(sideToMove))
     oppMoveLabel.Text = oppThreatText or "Threats: —"
-    oppMoveLabel.TextColor3 = oppThreatText
-        and Color3.fromRGB(255, 140, 140)
+    oppMoveLabel.TextColor3 = oppThreatText and Color3.fromRGB(255, 140, 140)
         or Color3.fromRGB(150, 150, 160)
 
     clearGameArrows()
@@ -1259,9 +1215,7 @@ local function autoPlayTick()
     print("[auto] performMove:", ok, myUci)
     if ok then
         moveState = "confirming"
-        attemptedUci = myUci
-        attemptedPly = ply
-        attemptedAt = os.clock()
+        attemptedUci = myUci; attemptedPly = ply; attemptedAt = os.clock()
     else
         lastPly = -1
     end
@@ -1299,15 +1253,13 @@ local function findAndDraw()
     end
 
     myMoveLabel.Text = (badge ~= "" and badge .. "  —  " or "") .. myUci
-    myMoveLabel.TextColor3 = brilliant
-        and Color3.fromRGB(255, 215, 0)
+    myMoveLabel.TextColor3 = brilliant and Color3.fromRGB(255, 215, 0)
         or (threatText and Color3.fromRGB(255, 160, 80) or Color3.fromRGB(120, 225, 140))
 
     local _, oppThreatList = totalThreatValue(stCurrent, enemySide(sideToMove))
     local oppThreatText = summarizeThreats(oppThreatList, enemySide(sideToMove))
     oppMoveLabel.Text = oppThreatText or "Threats: —"
-    oppMoveLabel.TextColor3 = oppThreatText
-        and Color3.fromRGB(255, 140, 140)
+    oppMoveLabel.TextColor3 = oppThreatText and Color3.fromRGB(255, 140, 140)
         or Color3.fromRGB(150, 150, 160)
 
     clearGameArrows()
@@ -1329,8 +1281,7 @@ autoBtn.Activated:Connect(function()
     if not autoPlay then
         clearGameArrows()
         myMoveLabel.Text = "My move: —"
-        moveState = "idle"
-        attemptedUci = nil
+        moveState = "idle"; attemptedUci = nil
     else
         lastPly = -1
     end
@@ -1339,12 +1290,10 @@ end)
 task.spawn(function()
     while gui.Parent do
         local ok, err = pcall(autoPlayTick)
-        if not ok then
-            warn("[ShokoEngine] autoPlayTick error:", err)
-        end
+        if not ok then warn("[ShokoEngine] autoPlayTick error:", err) end
         task.wait(0.3)
     end
 end)
 
 print("[ShokoEngine] LOADED! Panel top-left.")
--- === END PART 5 ===
+-- === END PART 4 ===
