@@ -535,4 +535,94 @@ local function makeToggle(labelText, defaultOn, onChange)
     sw.Position = UDim2.new(1, -56, 0.5, -11)
     sw.BackgroundColor3 = defaultOn and ACCENT or Color3.fromRGB(50, 40, 70)
     sw.BorderSizePixel = 0
-    sw.Parent = holde
+    sw.Parent = holder
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 18, 0, 18)
+    knob.Position = defaultOn and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0
+    knob.Parent = sw
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local state = defaultOn
+    local click = Instance.new("TextButton")
+    click.Size = UDim2.new(1, 0, 1, 0)
+    click.BackgroundTransparency = 1
+    click.Text = ""
+    click.Parent = holder
+    click.MouseButton1Click:Connect(function()
+        state = not state
+        TweenService:Create(sw, TweenInfo.new(0.15), {BackgroundColor3 = state and ACCENT or Color3.fromRGB(50, 40, 70)}):Play()
+        TweenService:Create(knob, TweenInfo.new(0.15), {
+            Position = state and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+        }):Play()
+        if onChange then onChange(state) end
+    end)
+end
+
+makeToggle("Status dot", true, function(on) statusDot.Visible = on end)
+makeToggle("Glow pulse", true, function(on) mainStroke.Enabled = on end)
+makeToggle("Role refresh", true, function(on)
+    if on then
+        task.spawn(function()
+            while screenGui.Parent do refreshRoles() task.wait(0.4) end
+        end)
+    end
+end)
+
+-- ============ DRAG ============
+local dragging, dragInput, dragStart, startPos
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = mainFrame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+titleBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        mainFrame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+-- ============ CLOSE / KEYBIND ============
+local function closeMenu()
+    TweenService:Create(mainFrame, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Size = UDim2.new(0, 0, 0, 0)
+    }):Play()
+    task.wait(0.2)
+    screenGui:Destroy()
+end
+
+closeBtn.MouseButton1Click:Connect(closeMenu)
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        mainFrame.Visible = not mainFrame.Visible
+    end
+    if input.KeyCode == Enum.KeyCode.End then
+        closeMenu()
+    end
+end)
+
+-- ============ ENTRANCE ============
+TweenService:Create(mainFrame, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+    Size = UDim2.new(0, 400, 0, 560)
+}):Play()
+
+print("[MM2Menu v4] loaded — RightShift toggle, End close, drag title bar")
