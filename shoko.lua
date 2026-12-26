@@ -1,6 +1,5 @@
 -- ============================================================
--- ShokoEngine v8.4 | Stronger engine:
---   passed pawns, king danger, razoring, delta pruning
+-- ShokoEngine v9.0 | Opening Book + Style + Mobile GUI
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -108,7 +107,6 @@ local function stateFromUcis(ucis)
         local captured = st.b[to]
         st.b[to] = piece
         st.b[from] = ""
-
         if pt == "P" and math.abs((to % 8) - (from % 8)) == 1 and captured == "" then
             local capSq = to + (color == "w" and 8 or -8)
             st.b[capSq] = ""
@@ -169,7 +167,6 @@ local function syncState(verbose)
         if verbose then warn("[ShokoEngine] session is nil") end
         return false
     end
-
     if not _diagDone then
         _diagDone = true
         local keys = {}
@@ -182,7 +179,6 @@ local function syncState(verbose)
         end
         print("[ShokoEngine] session fields: " .. table.concat(keys, ", "))
     end
-
     local fenStr = s.fen or s.FEN or s.fenString or s.FENString
     if type(fenStr) == "string" and #fenStr >= 10 then
         local st = stateFromFen(fenStr)
@@ -195,7 +191,6 @@ local function syncState(verbose)
             warn("[ShokoEngine] FEN parse failed:", fenStr:sub(1, 80))
         end
     end
-
     if type(s.ucis) == "table" then
         local st = stateFromUcis(s.ucis)
         if st then
@@ -204,10 +199,9 @@ local function syncState(verbose)
             if verbose then print("[ShokoEngine] sync via ucis, " .. #s.ucis .. " moves") end
             return true
         elseif verbose then
-            warn("[ShokoEngine] ucis parse failed, " .. #s.ucis .. " entries")
+            warn("[ShokoEngine] ucis parse failed")
         end
     end
-
     if verbose then warn("[ShokoEngine] sync failed: no FEN, no ucis") end
     return false
 end
@@ -224,7 +218,7 @@ local function getFen()
     return nil
 end
 
--- Zobrist — bxor for Lua 5.1 safety
+-- Zobrist — bit32.bxor (Lua 5.1 safe)
 local bxor
 if bit32 and bit32.bxor then
     bxor = bit32.bxor
@@ -469,6 +463,7 @@ local function genPseudo(st)
     return moves
 end
 
+-- FIX: skip captured XOR for ep (handled separately at capSq)
 local function makeMove(st, m)
     local b = st.b
     local undo = { captured = b[m.to], cf = -1, castling = st.castling, ep = st.ep, moved = b[m.from], hash = st.hash }
@@ -479,7 +474,8 @@ local function makeMove(st, m)
     local pt = pieceTypeIdx(p)
     if pt then h = bxor(h, ZOBRIST.pieces[ci][PIECE_TYPES[pt]][m.from]) end
 
-    if m.captured ~= "" then
+    -- FIX: ep capture handled below; skip here to avoid wrong-square XOR
+    if m.captured ~= "" and m.flags ~= "ep" then
         local cci = (m.captured:upper() == m.captured) and 1 or 2
         local cpt = pieceTypeIdx(m.captured)
         if cpt then h = bxor(h, ZOBRIST.pieces[cci][PIECE_TYPES[cpt]][m.to]) end
@@ -587,9 +583,6 @@ end
 
 print("[ShokoEngine] Part 2 ready")
 -- === END PART 2 ===
--- ============================================================
--- Constants for eval
--- ============================================================
 local PAWN_ISOLATED_PENALTY = -12
 local PAWN_DOUBLED_PENALTY = -10
 local PAWN_CONNECTED_BONUS = 8
@@ -597,18 +590,10 @@ local BISHOP_PAIR_BONUS = 30
 local ROOK_OPEN_FILE_BONUS = 15
 local ROOK_SEMI_OPEN_BONUS = 8
 local KING_SHIELD_BONUS = 8
-
--- NEW: Passed pawn bonus by distance from promotion
--- dist 1 (imminent promotion) = 90, dist 6 (start) = 0
 local PASSED_BONUS_BY_DIST = { 0, 90, 70, 50, 30, 15, 0, 0 }
-
--- NEW: King danger weights (per piece type)
 local KING_DANGER_WEIGHT = { Q = 6, R = 3, B = 2, N = 2, P = 1 }
 local KING_DANGER_SCALE = 3
 
--- ============================================================
--- Endgame detection
--- ============================================================
 local function isEndgame(st)
     local total = 0
     for i = 0, 63 do
@@ -623,17 +608,13 @@ local function isEndgame(st)
     return total <= 13
 end
 
--- NEW: Is this pawn passed?
 local function isPassedPawn(st, sqIdx, side)
     local f = sqIdx % 8
     local r = math.floor(sqIdx / 8)
     local enemyPawn = side == "w" and "p" or "P"
     local startR, endR
-    if side == "w" then
-        startR, endR = 0, r - 1
-    else
-        startR, endR = r + 1, 7
-    end
+    if side == "w" then startR, endR = 0, r - 1
+    else startR, endR = r + 1, 7 end
     for _, df in ipairs({-1, 0, 1}) do
         local nf = f + df
         if nf >= 0 and nf < 8 then
@@ -647,39 +628,33 @@ local function isPassedPawn(st, sqIdx, side)
     return true
 end
 
--- NEW: Passed pawn bonus (white - black)
 local function passedPawnBonus(st)
-    local whiteBonus, blackBonus = 0, 0
+    local w, b = 0, 0
     for i = 0, 63 do
         local p = st.b[i]
         if p == "P" and isPassedPawn(st, i, "w") then
             local dist = math.floor(i / 8)
-            whiteBonus = whiteBonus + (PASSED_BONUS_BY_DIST[dist + 1] or 0)
+            w = w + (PASSED_BONUS_BY_DIST[dist + 1] or 0)
         elseif p == "p" and isPassedPawn(st, i, "b") then
             local dist = 7 - math.floor(i / 8)
-            blackBonus = blackBonus + (PASSED_BONUS_BY_DIST[dist + 1] or 0)
+            b = b + (PASSED_BONUS_BY_DIST[dist + 1] or 0)
         end
     end
-    return whiteBonus - blackBonus
+    return w - b
 end
 
--- NEW: King danger (Chebyshev distance-based attacker count)
 local function kingDanger(st, side)
     local kSq = findKing(st, side)
     if kSq < 0 then return 0 end
     local kf, kr = kSq % 8, math.floor(kSq / 8)
-    local danger = 0
-    local enemy = enemySide(side)
-
+    local danger, enemy = 0, enemySide(side)
     for i = 0, 63 do
         local p = st.b[i]
         if p ~= "" and colorOf(p) == enemy then
             local f, r = i % 8, math.floor(i / 8)
-            local df = math.abs(f - kf)
-            local dr = math.abs(r - kr)
+            local df, dr = math.abs(f - kf), math.abs(r - kr)
             if df <= 2 and dr <= 2 then
-                local u = p:upper()
-                local w = KING_DANGER_WEIGHT[u] or 0
+                local w = KING_DANGER_WEIGHT[p:upper()] or 0
                 if w > 0 then
                     local dist = math.max(df, dr)
                     danger = danger + w * (3 - dist)
@@ -690,7 +665,6 @@ local function kingDanger(st, side)
     return danger * KING_DANGER_SCALE
 end
 
--- Existing: king shield
 local function kingShield(st, kingSq, side)
     if kingSq < 0 then return 0 end
     local kf = kingSq % 8
@@ -701,8 +675,7 @@ local function kingShield(st, kingSq, side)
     for df = -1, 1 do
         local f = kf + df
         if f >= 0 and f < 8 then
-            local r1 = kr + dir
-            local r2 = kr + 2 * dir
+            local r1, r2 = kr + dir, kr + 2 * dir
             if r1 >= 0 and r1 < 8 and st.b[r1 * 8 + f] == pawnChar then count = count + 1
             elseif r2 >= 0 and r2 < 8 and st.b[r2 * 8 + f] == pawnChar then count = count + 1 end
         end
@@ -710,7 +683,6 @@ local function kingShield(st, kingSq, side)
     return count
 end
 
--- Existing: pawn structure (doubled, isolated, connected)
 local function pawnStructureEval(st)
     local score = 0
     local filesWhite, filesBlack = {}, {}
@@ -747,15 +719,11 @@ local function pawnStructureEval(st)
     return score, filesWhite, filesBlack
 end
 
--- ============================================================
--- Evaluate (with passed pawns + king danger)
--- ============================================================
 local function evaluate(st)
     local score, b = 0, st.b
     local endgame = isEndgame(st)
     local whiteBishops, blackBishops = 0, 0
     local whiteRooks, blackRooks = {}, {}
-
     for i = 0, 63 do
         local p = b[i]
         if p ~= "" then
@@ -772,17 +740,11 @@ local function evaluate(st)
             end
         end
     end
-
     if whiteBishops >= 2 then score = score + BISHOP_PAIR_BONUS end
     if blackBishops >= 2 then score = score - BISHOP_PAIR_BONUS end
-
     local ps, filesW, filesB = pawnStructureEval(st)
     score = score + (st.side == "w" and ps or -ps)
-
-    -- NEW: passed pawns
     score = score + passedPawnBonus(st)
-
-    -- Rook on open/semi-open file
     for _, rSq in ipairs(whiteRooks) do
         local f = rSq % 8
         if filesW[f] == 0 and filesB[f] == 0 then score = score + ROOK_OPEN_FILE_BONUS
@@ -793,27 +755,15 @@ local function evaluate(st)
         if filesW[f] == 0 and filesB[f] == 0 then score = score - ROOK_OPEN_FILE_BONUS
         elseif filesB[f] == 0 then score = score - ROOK_SEMI_OPEN_BONUS end
     end
-
-    -- King shield (non-endgame)
     if not endgame then
-        local wShield = kingShield(st, findKing(st, "w"), "w")
-        local bShield = kingShield(st, findKing(st, "b"), "b")
-        score = score + wShield * KING_SHIELD_BONUS - bShield * KING_SHIELD_BONUS
+        local wS = kingShield(st, findKing(st, "w"), "w")
+        local bS = kingShield(st, findKing(st, "b"), "b")
+        score = score + wS * KING_SHIELD_BONUS - bS * KING_SHIELD_BONUS
+        score = score - kingDanger(st, "w") + kingDanger(st, "b")
     end
-
-    -- NEW: king danger (non-endgame — in endgame, kings are targets of pawn races, not attacks)
-    if not endgame then
-        local wDanger = kingDanger(st, "w")
-        local bDanger = kingDanger(st, "b")
-        score = score - wDanger + bDanger
-    end
-
     return st.side == "w" and score or -score
 end
 
--- ============================================================
--- Quiescence (with NEW delta pruning)
--- ============================================================
 local function quiescence(st, alpha, beta, depthLeft)
     depthLeft = depthLeft or 4
     local standPat = evaluate(st)
@@ -837,13 +787,10 @@ local function quiescence(st, alpha, beta, depthLeft)
 
     local mySide = st.side
     for _, m in ipairs(captures) do
-        -- NEW: delta pruning — skip captures that can't possibly improve alpha
         local skip = false
         if m.captured ~= "" and m.promo == "" then
             local capValue = VALUES[m.captured:upper()] or 0
-            if standPat + capValue + 200 < alpha then
-                skip = true
-            end
+            if standPat + capValue + 200 < alpha then skip = true end
         end
         if not skip then
             local undo = makeMove(st, m)
@@ -860,14 +807,10 @@ local function quiescence(st, alpha, beta, depthLeft)
     return alpha
 end
 
--- ============================================================
--- Transposition Table
--- ============================================================
 local TT_SIZE = 100000
 local TT = {}
 local TT_EXACT, TT_LOWER, TT_UPPER = 1, 2, 3
 local ttCount = 0
-
 local function ttClear() TT = {}; ttCount = 0 end
 
 local function ttStore(hash, depth, score, flag, move)
@@ -891,9 +834,6 @@ local function ttProbe(hash, depth, alpha, beta)
     return nil, e.move
 end
 
--- ============================================================
--- Search (with NEW razoring)
--- ============================================================
 local killers = {}
 local history = {}
 
@@ -907,9 +847,7 @@ local function scoreMove(m, depth, ttMove)
         local victim = VALUES[m.captured:upper()] or 0
         return 1000000 + victim * 10
     end
-    if m.promo ~= "" then
-        return 900000 + (VALUES[m.promo:upper()] or 0)
-    end
+    if m.promo ~= "" then return 900000 + (VALUES[m.promo:upper()] or 0) end
     local k = killers[depth]
     if k then
         if sameMove(m, k[1]) then return 800000 end
@@ -923,11 +861,9 @@ local function search(st, depth, alpha, beta, allowNull)
     if allowNull == nil then allowNull = true end
     local mySide = st.side
     local inCheck = IsAttacked(st, findKing(st, mySide), enemySide(mySide))
-
     if depth == 0 and inCheck then depth = 1 end
     if depth <= 0 then return quiescence(st, alpha, beta, 4) end
 
-    -- NEW: razoring — quick quiescence check at depth 1
     if depth == 1 and not inCheck and not isEndgame(st) then
         local standPat = evaluate(st)
         if standPat + 300 < alpha then
@@ -960,7 +896,6 @@ local function search(st, depth, alpha, beta, allowNull)
         moveCount = moveCount + 1
         local isQuiet = m.captured == "" and m.promo == ""
         local undo = makeMove(st, m)
-
         if not IsAttacked(st, findKing(st, mySide), st.side) then
             legalCount = legalCount + 1
             local reduction = 0
@@ -968,7 +903,6 @@ local function search(st, depth, alpha, beta, allowNull)
                 reduction = 1
                 if moveCount > 6 then reduction = 2 end
             end
-
             local score
             if reduction > 0 then
                 score = -search(st, depth - 1 - reduction, -beta, -alpha, true)
@@ -978,12 +912,9 @@ local function search(st, depth, alpha, beta, allowNull)
             else
                 score = -search(st, depth - 1, -beta, -alpha, true)
             end
-
             unmakeMove(st, m, undo)
-
             if score > best then best = score; bestMove = m end
             if score > alpha then alpha = score end
-
             if alpha >= beta then
                 if isQuiet then
                     local k = killers[depth] or { nil, nil }
@@ -1011,7 +942,6 @@ local function search(st, depth, alpha, beta, allowNull)
     return best
 end
 
--- UCI helpers
 local function toUciString(v)
     if type(v) == "string" then return v end
     if type(v) == "table" then
@@ -1073,6 +1003,7 @@ local function tryBot(module, fen, movesTable, maxDepth)
     return nil, nil
 end
 
+-- Returns: bestMove, bestScore, completedDepth, rootScores (uci -> score)
 local function getBestMove(fen, movesTable, maxDepth, blacklist)
     local bestUci, score
     bestUci, score = tryBot(Bot, fen, movesTable, maxDepth)
@@ -1085,11 +1016,11 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
                 local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
                 local legal = legalMoves(st)
                 for _, lm in ipairs(legal) do
-                    if lm.from == move.from and lm.to == move.to then return move, score end
+                    if lm.from == move.from and lm.to == move.to then return move, score, 0, nil end
                 end
                 warn("[ShokoEngine] Bot move rejected:", bestUci)
             else
-                return move, score
+                return move, score, 0, nil
             end
         end
     end
@@ -1115,111 +1046,301 @@ local function getBestMove(fen, movesTable, maxDepth, blacklist)
     local timeBudget = 2.5
     local startTime = os.clock()
     local completedDepth = 0
+    local rootScores = nil
 
     for depth = 1, maxDepth do
         local depthBest, depthScore = nil, -math.huge
+        local depthScores = {}
         local timedOut = false
         local alpha = -math.huge
         for _, m in ipairs(moves) do
             local undo = makeMove(st, m)
             local s = -search(st, depth - 1, -math.huge, -alpha, true)
             unmakeMove(st, m, undo)
+            depthScores[moveToUciStr(m)] = s
             if s > alpha then alpha = s; depthBest = m; depthScore = s end
             if os.clock() - startTime > timeBudget then timedOut = true; break end
         end
         if depthBest and not timedOut then
             bestMove = depthBest; bestScore = depthScore; completedDepth = depth
+            rootScores = depthScores
             print(string.format("[ShokoEngine] depth %d best=%s score=%d", depth, moveToUciStr(bestMove), math.floor(bestScore)))
         else
             break
         end
     end
-    return bestMove, bestScore, completedDepth
+    return bestMove, bestScore, completedDepth, rootScores
 end
 
 print("[ShokoEngine] Part 3 ready")
 -- === END PART 3 ===
-local function findAttacks(st, bySide)
-    local b, attacks = st.b, {}
-    for i = 0, 63 do
-        local p = b[i]
-        if p ~= "" and colorOf(p) == bySide then
-            local u, f, r = p:upper(), i % 8, math.floor(i / 8)
-            local function addAttack(t)
-                if t < 0 or t > 63 then return end
-                local tp = b[t]
-                if tp ~= "" and colorOf(tp) ~= bySide then
-                    table.insert(attacks, {
-                        square = t, piece = tp, attacker = p,
-                        attackerSquare = i, value = VALUES[tp:upper()] or 0
-                    })
+-- ============================================================
+-- Opening Book DB (50 entries)
+-- ============================================================
+local OPENING_DB = {
+    -- White e4 openings
+    { sig = "e2e4", name = "King's Pawn", style = "solid", gambit = false, weight = 100 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 f1c4", name = "Italian Game", style = "solid", gambit = false, weight = 100 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 f1b5", name = "Ruy Lopez", style = "solid", gambit = false, weight = 90 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 d2d4", name = "Scotch Game", style = "positional", gambit = false, weight = 70 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 b1c3", name = "Four Knights Game", style = "solid", gambit = false, weight = 60 },
+    { sig = "e2e4 e7e5 g1f3 g8f6", name = "Petrov Defense", style = "solid", gambit = false, weight = 70 },
+    { sig = "e2e4 e7e5 f2f4", name = "King's Gambit", style = "aggressive", gambit = true, weight = 80 },
+    { sig = "e2e4 e7e5 b1c3", name = "Vienna Game", style = "positional", gambit = false, weight = 60 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 c2c3", name = "Danish Gambit", style = "aggressive", gambit = true, weight = 70 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4", name = "Evans Gambit", style = "aggressive", gambit = true, weight = 60 },
+
+    -- White d4 openings
+    { sig = "d2d4", name = "Queen's Pawn", style = "positional", gambit = false, weight = 100 },
+    { sig = "d2d4 d7d5 c2c4", name = "Queen's Gambit", style = "positional", gambit = true, weight = 100 },
+    { sig = "d2d4 d7d5 g1f3 g8f6 c1f4", name = "London System", style = "solid", gambit = false, weight = 70 },
+    { sig = "d2d4 g8f6 c2c4 e7e6 g2g3", name = "Catalan Opening", style = "positional", gambit = false, weight = 60 },
+    { sig = "d2d4 g8f6 c1g5", name = "Trompowsky Attack", style = "positional", gambit = false, weight = 50 },
+
+    -- White flank openings
+    { sig = "c2c4", name = "English Opening", style = "positional", gambit = false, weight = 70 },
+    { sig = "g1f3", name = "Réti Opening", style = "positional", gambit = false, weight = 60 },
+    { sig = "b2b3", name = "Nimzo-Larsen Attack", style = "positional", gambit = false, weight = 40 },
+    { sig = "f2f4", name = "Bird's Opening", style = "aggressive", gambit = true, weight = 40 },
+
+    -- Black responses to e4
+    { sig = "e2e4 e7e5", name = "Open Game", style = "solid", gambit = false, weight = 100 },
+    { sig = "e2e4 c7c5", name = "Sicilian Defense", style = "aggressive", gambit = false, weight = 100 },
+    { sig = "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6", name = "Sicilian Najdorf", style = "positional", gambit = false, weight = 90 },
+    { sig = "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6", name = "Sicilian Dragon", style = "aggressive", gambit = false, weight = 80 },
+    { sig = "e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5", name = "Sicilian Sveshnikov", style = "positional", gambit = false, weight = 75 },
+    { sig = "e2e4 e7e6", name = "French Defense", style = "solid", gambit = false, weight = 80 },
+    { sig = "e2e4 c7c6", name = "Caro-Kann Defense", style = "solid", gambit = false, weight = 80 },
+    { sig = "e2e4 d7d6 d2d4 g8f6 b1c3 g7g6", name = "Pirc Defense", style = "positional", gambit = false, weight = 60 },
+    { sig = "e2e4 d7d5", name = "Scandinavian Defense", style = "aggressive", gambit = false, weight = 50 },
+    { sig = "e2e4 g8f6", name = "Alekhine Defense", style = "positional", gambit = false, weight = 40 },
+    { sig = "e2e4 g7g6", name = "Modern Defense", style = "positional", gambit = false, weight = 50 },
+
+    -- Black responses to d4
+    { sig = "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4", name = "Nimzo-Indian Defense", style = "positional", gambit = false, weight = 90 },
+    { sig = "d2d4 g8f6 c2c4 g7g6", name = "King's Indian Defense", style = "aggressive", gambit = false, weight = 80 },
+    { sig = "d2d4 g8f6 c2c4 g7g6 b1c3 d7d5", name = "Grünfeld Defense", style = "positional", gambit = false, weight = 70 },
+    { sig = "d2d4 d7d5 c2c4 e7e6", name = "Queen's Gambit Declined", style = "solid", gambit = false, weight = 90 },
+    { sig = "d2d4 d7d5 c2c4 d5c4", name = "Queen's Gambit Accepted", style = "solid", gambit = false, weight = 60 },
+    { sig = "d2d4 d7d5 c2c4 c7c6", name = "Slav Defense", style = "solid", gambit = false, weight = 70 },
+    { sig = "d2d4 g8f6 c2c4 c7c5", name = "Benoni Defense", style = "aggressive", gambit = false, weight = 50 },
+    { sig = "d2d4 f7f5", name = "Dutch Defense", style = "aggressive", gambit = false, weight = 50 },
+
+    -- Counters (extend specific lines)
+    { sig = "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", name = "Two Knights Defense", style = "aggressive", gambit = false, weight = 70 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5", name = "Giuoco Piano", style = "solid", gambit = false, weight = 75 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6", name = "Ruy Lopez Morphy", style = "positional", gambit = false, weight = 80 },
+
+    -- Black gambits
+    { sig = "d2d4 g8f6 c2c4 e7e5", name = "Budapest Gambit", style = "aggressive", gambit = true, weight = 50 },
+    { sig = "d2d4 g8f6 c2c4 c7c5 d4d5 b7b5", name = "Benko Gambit", style = "aggressive", gambit = true, weight = 50 },
+    { sig = "d2d4 e7e5", name = "Englund Gambit", style = "aggressive", gambit = true, weight = 30 },
+    { sig = "e2e4 e7e5 g1f3 f7f5", name = "Latvian Gambit", style = "aggressive", gambit = true, weight = 30 },
+    { sig = "e2e4 e7e5 g1f3 d7d5", name = "Elephant Gambit", style = "aggressive", gambit = true, weight = 25 },
+    { sig = "e2e4 e7e5 g1f3 b8c6 f3e5", name = "Halloween Gambit", style = "aggressive", gambit = true, weight = 20 },
+    { sig = "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6", name = "Cochrane Gambit", style = "aggressive", gambit = true, weight = 25 },
+    { sig = "e2e4 c7c5 d2d4 c5d4 c2c3", name = "Smith-Morra Gambit", style = "aggressive", gambit = true, weight = 40 },
+    { sig = "d2d4 d7d5 e2e4 d5e4 f2f3", name = "Blackmar-Diemer Gambit", style = "aggressive", gambit = true, weight = 35 },
+}
+
+-- Style modifiers
+local STYLE_MODIFIERS = {
+    auto = {},
+    solid = { gambit = -50, solid = 30, positional = 0, aggressive = -10 },
+    positional = { gambit = -40, solid = 0, positional = 40, aggressive = -10 },
+    aggressive = { gambit = 50, solid = -20, positional = -10, aggressive = 40 },
+}
+
+local currentStyle = "auto"
+local STYLE_LIST = { "auto", "positional", "solid", "aggressive" }
+local STYLE_NAMES = { auto = "Auto", positional = "Positional", solid = "Solid", aggressive = "Aggressive" }
+
+local BOOK_TREE = {}
+
+local function buildBook()
+    local start = newGameState()
+    start.hash = computeHash(start)
+
+    for _, entry in ipairs(OPENING_DB) do
+        local st = { b = {}, side = start.side, castling = start.castling, ep = start.ep, hash = start.hash }
+        for i = 0, 63 do st.b[i] = start.b[i] end
+
+        local moves = {}
+        for m in entry.sig:gmatch("%S+") do table.insert(moves, m) end
+
+        for _, uci in ipairs(moves) do
+            local h = st.hash
+            if not BOOK_TREE[h] then BOOK_TREE[h] = {} end
+
+            local existing = BOOK_TREE[h][uci]
+            if not existing then
+                BOOK_TREE[h][uci] = {
+                    weight = entry.weight, style = entry.style,
+                    name = entry.name, gambit = entry.gambit,
+                }
+            else
+                if entry.weight > existing.weight then
+                    existing.weight = entry.weight
+                    existing.style = entry.style
+                    existing.name = entry.name
                 end
+                if entry.gambit then existing.gambit = true end
             end
-            if u == "P" then
-                local dir = bySide == "w" and -1 or 1
-                for _, df in ipairs({-1, 1}) do
-                    local nf = f + df
-                    if nf >= 0 and nf < 8 then addAttack((r + dir) * 8 + nf) end
+
+            local from = uciSquare(uci, 1)
+            local to = uciSquare(uci, 3)
+            local promo = #uci >= 5 and uci:sub(5,5) or ""
+            local piece = st.b[from]
+            local pt = piece:upper()
+            local captured = st.b[to]
+            local flags = ""
+            if pt == "P" and captured == "" and math.abs((to%8)-(from%8)) == 1 then
+                flags = "ep"
+                captured = st.side == "w" and "p" or "P"
+            elseif pt == "P" and math.abs(math.floor(to/8)-math.floor(from/8)) == 2 then
+                flags = "double"
+            elseif pt == "K" and math.abs((to%8)-(from%8)) == 2 then
+                flags = "castle"
+            end
+            if promo ~= "" then flags = "promo" end
+            local m = { from = from, to = to, captured = captured, promo = promo, flags = flags }
+            makeMove(st, m)
+        end
+    end
+
+    local count = 0
+    for _ in pairs(BOOK_TREE) do count = count + 1 end
+    print("[ShokoEngine] Book built: " .. count .. " positions, " .. #OPENING_DB .. " openings")
+end
+
+local function applyStyleWeight(meta)
+    local mods = STYLE_MODIFIERS[currentStyle] or {}
+    local mod
+    if meta.gambit then mod = mods.gambit or 0
+    else mod = mods[meta.style] or 0 end
+    return meta.weight + mod
+end
+
+local function getBookMove(st)
+    local entries = BOOK_TREE[st.hash]
+    if not entries then return nil, nil end
+    local best, bestW = nil, -999999
+    for uci, meta in pairs(entries) do
+        local w = applyStyleWeight(meta)
+        if w >= 20 and w > bestW then
+            bestW = w
+            best = { uci = uci, meta = meta, effWeight = w }
+        end
+    end
+    return best and best.uci, best and best.meta
+end
+
+-- Wrapper: book-first, engine-fallback
+-- Returns: move, score, depth, fromBook (true/false)
+local function getBestMoveWithBook(fen, movesTable, maxDepth, blacklist)
+    if syncState() then
+        local st = { b = board, side = sideToMove, castling = castling, ep = enPassant }
+        st.hash = computeHash(st)
+
+        local bookUci, bookMeta = getBookMove(st)
+        if bookUci and bookMeta then
+            -- Verify book move is legal (sanity check)
+            local legal = legalMoves(st)
+            local bookLegal = nil
+            for _, lm in ipairs(legal) do
+                if moveToUciStr(lm) == bookUci then bookLegal = lm; break end
+            end
+
+            if bookLegal then
+                -- Gambit: trust book (no engine override)
+                if bookMeta.gambit then
+                    return bookLegal, bookMeta.weight, 0, true
                 end
-            elseif u == "N" then
-                for _, d in ipairs(KNIGHT_D) do
-                    local nf, nr = f + d[1], r + d[2]
-                    if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then addAttack(nr * 8 + nf) end
-                end
-            elseif u == "K" then
-                for _, d in ipairs(KING_D) do
-                    local nf, nr = f + d[1], r + d[2]
-                    if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then addAttack(nr * 8 + nf) end
-                end
-            elseif u == "B" or u == "R" or u == "Q" then
-                local dirs = {}
-                if u == "B" or u == "Q" then for _, d in ipairs(BISHOP_D) do table.insert(dirs, d) end end
-                if u == "R" or u == "Q" then for _, d in ipairs(ROOK_D) do table.insert(dirs, d) end end
-                for _, d in ipairs(dirs) do
-                    local nf, nr = f + d[1], r + d[2]
-                    while nf >= 0 and nf < 8 and nr >= 0 and nr < 8 do
-                        local t = nr * 8 + nf
-                        local tp = b[t]
-                        if tp == "" then nf = nf + d[1]; nr = nr + d[2]
-                        else
-                            if colorOf(tp) ~= bySide then addAttack(t) end
-                            break
-                        end
+                -- Non-gambit: check engine override
+                local engineBest, engineScore, depth, rootScores = getBestMove(fen, movesTable, maxDepth, blacklist)
+                if engineBest then
+                    local engineUci = moveToUciStr(engineBest)
+                    if bookUci == engineUci then
+                        return engineBest, engineScore, depth, true
+                    end
+                    local bookScore = rootScores and rootScores[bookUci]
+                    if bookScore and (engineScore - bookScore) >= 150 then
+                        -- Engine significantly better: override
+                        return engineBest, engineScore, depth, false
                     end
                 end
+                return bookLegal, bookMeta.weight, 0, true
             end
         end
     end
-    return attacks
+    -- Out of book: use engine
+    local m, s, d = getBestMove(fen, movesTable, maxDepth, blacklist)
+    return m, s, d, false
 end
 
-local function totalThreatValue(st, side)
-    local attacks = findAttacks(st, enemySide(side))
-    local total = 0
-    for _, a in ipairs(attacks) do
-        if colorOf(a.piece) == side then total = total + a.value end
+-- ============================================================
+-- analyzeHistory — determine opening names per color
+-- ============================================================
+local function applyMoveRaw(st, uci)
+    local from = uciSquare(uci, 1)
+    local to = uciSquare(uci, 3)
+    if not from or not to then return false end
+    local piece = st.b[from]
+    if not piece or piece == "" then return false end
+    local pt = piece:upper()
+    local promo = #uci >= 5 and uci:sub(5,5) or ""
+    local captured = st.b[to]
+    local flags = ""
+    if pt == "P" and captured == "" and math.abs((to%8)-(from%8)) == 1 then
+        flags = "ep"
+        captured = st.side == "w" and "p" or "P"
+    elseif pt == "P" and math.abs(math.floor(to/8)-math.floor(from/8)) == 2 then
+        flags = "double"
+    elseif pt == "K" and math.abs((to%8)-(from%8)) == 2 then
+        flags = "castle"
     end
-    return total, attacks
+    if promo ~= "" then flags = "promo" end
+    local m = { from = from, to = to, captured = captured, promo = promo, flags = flags }
+    makeMove(st, m)
+    return true
 end
 
-local function summarizeThreats(attacks, side)
-    local best, bestVal = nil, 0
-    for _, a in ipairs(attacks) do
-        if colorOf(a.piece) == side and a.value > bestVal then
-            best = a; bestVal = a.value
+-- Returns: myOpen (or nil), oppOpen (or nil), myColor
+--   each is { name, gambit } or nil (out of book)
+local function analyzeHistory(ucis)
+    local st = newGameState()
+    st.hash = computeHash(st)
+
+    -- Walk through history, track last book move per color
+    local whiteLast, blackLast = nil, nil
+    for _, uci in ipairs(ucis) do
+        local h = st.hash
+        local entries = BOOK_TREE[h]
+        local mover = st.side  -- "w" or "b"
+
+        local meta = entries and entries[uci]
+        if meta then
+            if mover == "w" then whiteLast = { name = meta.name, gambit = meta.gambit }
+            else blackLast = { name = meta.name, gambit = meta.gambit } end
+        else
+            -- Out of book — this color's opening is now "Unknown"
+            if mover == "w" then whiteLast = false  -- sentinel for "played out of book"
+            else blackLast = false end
         end
+
+        if not applyMoveRaw(st, uci) then break end
     end
-    if not best then return nil end
-    local u = best.piece:upper()
-    local names = { P="pawn", N="knight", B="bishop", R="rook", Q="queen", K="king" }
-    return "⚠️ " .. (names[u] or "piece") .. " threatened"
+
+    return whiteLast, blackLast
 end
 
+-- ============================================================
+-- Brilliant detection
+-- ============================================================
 local function isBrilliant(st, move, scoreBefore, scoreAfter)
     if not st.hash then st.hash = computeHash(st) end
     local movingPiece = st.b[move.from]
     if not movingPiece or movingPiece == "" then return false, nil end
-
     local capturedValue = 0
     if move.captured ~= "" then capturedValue = VALUES[move.captured:upper()] or 0 end
 
@@ -1241,6 +1362,9 @@ local function isBrilliant(st, move, scoreBefore, scoreAfter)
     return false, nil
 end
 
+-- ============================================================
+-- Arrows
+-- ============================================================
 local ARROW_KEYS = { myBest = "shokoengine_my_best" }
 
 local function algToIndex64(alg)
@@ -1269,6 +1393,57 @@ local function drawGameArrow(uci, color, key)
     pcall(App.board.setArrow, App.board, key, fromIdx, toIdx, color, 0.5)
 end
 
+-- ============================================================
+-- performMove
+-- ============================================================
+local function clickSquare(boardGui, idx)
+    local fr = boardGui and boardGui:FindFirstChild("S" .. tostring(idx + 1))
+    if not fr or not fr:IsA("GuiObject") then return false end
+    local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
+    local x, y = ap.X + as.X / 2, ap.Y + as.Y / 2
+    VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+    task.wait(0.08)
+    VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+    return true
+end
+
+local function performMove(move)
+    local function mirrorW(i) return (7 - math.floor(i / 8)) * 8 + (i % 8) end
+    local fromSq = mirrorW(move.from) + 1
+    local toSq = mirrorW(move.to) + 1
+    local promoId = nil
+    if move.promo and move.promo ~= "" then
+        local p = move.promo:lower()
+        if p == "q" then promoId = 5
+        elseif p == "r" then promoId = 4
+        elseif p == "b" then promoId = 3
+        elseif p == "n" then promoId = 2 end
+    end
+    if type(App.onBoardMove) ~= "function" then
+        warn("[ShokoEngine] App.onBoardMove not found")
+    else
+        local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
+        if not ok then ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId) end
+        if ok and res ~= false then return true end
+    end
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    local chessUI = pgui and pgui:FindFirstChild("ChessUI")
+    local root = chessUI and chessUI:FindFirstChild("Root")
+    local boardGui = root and root:FindFirstChild("Board")
+    if boardGui then
+        clickSquare(boardGui, fromSq - 1)
+        task.wait(0.25)
+        clickSquare(boardGui, toSq - 1)
+        return true
+    end
+    return false
+end
+
+-- Build the book now
+buildBook()
+
+print("[ShokoEngine] Part 4 ready")
+-- === END PART 4 ===
 local function liveSession()
     local s = App and App.session
     if not s then return nil end
@@ -1296,53 +1471,9 @@ local function isMyTurn(s)
     return true
 end
 
-local function clickSquare(boardGui, idx)
-    local fr = boardGui and boardGui:FindFirstChild("S" .. tostring(idx + 1))
-    if not fr or not fr:IsA("GuiObject") then return false end
-    local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
-    local x, y = ap.X + as.X / 2, ap.Y + as.Y / 2
-    VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-    task.wait(0.08)
-    VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-    return true
-end
-
-local function performMove(move)
-    local function mirrorW(i) return (7 - math.floor(i / 8)) * 8 + (i % 8) end
-    local fromSq = mirrorW(move.from) + 1
-    local toSq = mirrorW(move.to) + 1
-    local promoId = nil
-    if move.promo and move.promo ~= "" then
-        local p = move.promo:lower()
-        if p == "q" then promoId = 5
-        elseif p == "r" then promoId = 4
-        elseif p == "b" then promoId = 3
-        elseif p == "n" then promoId = 2 end
-    end
-
-    if type(App.onBoardMove) ~= "function" then
-        warn("[ShokoEngine] App.onBoardMove not found")
-    else
-        local ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId, false)
-        if not ok then ok, res = pcall(App.onBoardMove, fromSq, toSq, promoId) end
-        if ok and res ~= false then return true end
-    end
-
-    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
-    local chessUI = pgui and pgui:FindFirstChild("ChessUI")
-    local root = chessUI and chessUI:FindFirstChild("Root")
-    local boardGui = root and root:FindFirstChild("Board")
-    if boardGui then
-        clickSquare(boardGui, fromSq - 1)
-        task.wait(0.25)
-        clickSquare(boardGui, toSq - 1)
-        return true
-    end
-    return false
-end
-
-print("[ShokoEngine] Part 4 ready")
--- === END PART 4 ===
+-- ============================================================
+-- GUI
+-- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
     local old = parentGui:FindFirstChild("ShokoEngineHelper")
@@ -1357,7 +1488,7 @@ gui.DisplayOrder = 999
 gui.Parent = parentGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.new(0, 290, 0, 195)
+panel.Size = UDim2.new(0, 290, 0, 245)
 panel.Position = UDim2.new(0, 20, 0, 80)
 panel.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
 panel.BorderSizePixel = 0
@@ -1415,26 +1546,59 @@ status.TextXAlignment = Enum.TextXAlignment.Left
 status.Parent = panel
 
 local myMoveLabel = Instance.new("TextLabel")
-myMoveLabel.Size = UDim2.new(1, -24, 0, 22)
-myMoveLabel.Position = UDim2.new(0, 12, 0, 60)
+myMoveLabel.Size = UDim2.new(1, -24, 0, 20)
+myMoveLabel.Position = UDim2.new(0, 12, 0, 56)
 myMoveLabel.Text = "My move: —"
 myMoveLabel.TextColor3 = Color3.fromRGB(120, 225, 140)
 myMoveLabel.BackgroundTransparency = 1
 myMoveLabel.Font = Enum.Font.GothamBold
-myMoveLabel.TextSize = 13
+myMoveLabel.TextSize = 12
 myMoveLabel.TextXAlignment = Enum.TextXAlignment.Left
 myMoveLabel.Parent = panel
 
-local oppMoveLabel = Instance.new("TextLabel")
-oppMoveLabel.Size = UDim2.new(1, -24, 0, 22)
-oppMoveLabel.Position = UDim2.new(0, 12, 0, 84)
-oppMoveLabel.Text = "Threats: —"
-oppMoveLabel.TextColor3 = Color3.fromRGB(150, 150, 160)
-oppMoveLabel.BackgroundTransparency = 1
-oppMoveLabel.Font = Enum.Font.GothamBold
-oppMoveLabel.TextSize = 13
-oppMoveLabel.TextXAlignment = Enum.TextXAlignment.Left
-oppMoveLabel.Parent = panel
+local myBookLabel = Instance.new("TextLabel")
+myBookLabel.Size = UDim2.new(1, -24, 0, 18)
+myBookLabel.Position = UDim2.new(0, 12, 0, 76)
+myBookLabel.Text = "My: —"
+myBookLabel.TextColor3 = Color3.fromRGB(150, 150, 170)
+myBookLabel.BackgroundTransparency = 1
+myBookLabel.Font = Enum.Font.Gotham
+myBookLabel.TextSize = 11
+myBookLabel.TextXAlignment = Enum.TextXAlignment.Left
+myBookLabel.Parent = panel
+
+local oppBookLabel = Instance.new("TextLabel")
+oppBookLabel.Size = UDim2.new(1, -24, 0, 18)
+oppBookLabel.Position = UDim2.new(0, 12, 0, 94)
+oppBookLabel.Text = "Opp: —"
+oppBookLabel.TextColor3 = Color3.fromRGB(200, 140, 140)
+oppBookLabel.BackgroundTransparency = 1
+oppBookLabel.Font = Enum.Font.Gotham
+oppBookLabel.TextSize = 11
+oppBookLabel.TextXAlignment = Enum.TextXAlignment.Left
+oppBookLabel.Parent = panel
+
+-- Style button (cycles on tap, mobile-friendly)
+local styleBtn = Instance.new("TextButton")
+styleBtn.Size = UDim2.new(1, -24, 0, 28)
+styleBtn.Position = UDim2.new(0, 12, 0, 118)
+styleBtn.Text = "Style: Auto  ▾"
+styleBtn.TextSize = 12
+styleBtn.Font = Enum.Font.GothamBold
+styleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+styleBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 80)
+styleBtn.BorderSizePixel = 0
+styleBtn.AutoButtonColor = false
+styleBtn.Active = true
+styleBtn.Parent = panel
+Instance.new("UICorner", styleBtn).CornerRadius = UDim.new(0, 8)
+
+local styleIndex = 1
+styleBtn.Activated:Connect(function()
+    styleIndex = (styleIndex % #STYLE_LIST) + 1
+    currentStyle = STYLE_LIST[styleIndex]
+    styleBtn.Text = "Style: " .. (STYLE_NAMES[currentStyle] or "Auto") .. "  ▾"
+end)
 
 local function makeButton(text, baseColor, xOff)
     local btn = Instance.new("TextButton")
@@ -1464,6 +1628,58 @@ end
 local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
 local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 152)
 
+-- ============================================================
+-- Display update helper
+-- ============================================================
+local function updateBookDisplay(ucis)
+    if not ucis or #ucis == 0 then
+        myBookLabel.Text = "My: —"
+        oppBookLabel.Text = "Opp: —"
+        return
+    end
+    local whiteLast, blackLast = analyzeHistory(ucis)
+
+    -- Determine user's color (assume user is white if first move is white's)
+    -- Simple heuristic: use isMyTurn to guess
+    local s = App.session
+    local userColor = "w"
+    if s and s.side then
+        -- If it's our turn and side is "b", we're black
+        if isMyTurn(s) and s.side == "b" then userColor = "b"
+        elseif isMyTurn(s) and s.side == "w" then userColor = "w" end
+    end
+
+    local myLast = (userColor == "w") and whiteLast or blackLast
+    local oppLast = (userColor == "w") and blackLast or whiteLast
+
+    if myLast == false then
+        myBookLabel.Text = "My: Not found in the Database"
+        myBookLabel.TextColor3 = Color3.fromRGB(180, 140, 90)
+    elseif myLast then
+        local g = myLast.gambit and " ⚔️" or ""
+        myBookLabel.Text = "My: " .. myLast.name .. g
+        myBookLabel.TextColor3 = myLast.gambit and Color3.fromRGB(255, 200, 100) or Color3.fromRGB(150, 200, 170)
+    else
+        myBookLabel.Text = "My: —"
+        myBookLabel.TextColor3 = Color3.fromRGB(150, 150, 170)
+    end
+
+    if oppLast == false then
+        oppBookLabel.Text = "Opp: Not found in the Database"
+        oppBookLabel.TextColor3 = Color3.fromRGB(180, 140, 90)
+    elseif oppLast then
+        local g = oppLast.gambit and " ⚔️" or ""
+        oppBookLabel.Text = "Opp: " .. oppLast.name .. g
+        oppBookLabel.TextColor3 = oppLast.gambit and Color3.fromRGB(255, 160, 100) or Color3.fromRGB(200, 140, 140)
+    else
+        oppBookLabel.Text = "Opp: —"
+        oppBookLabel.TextColor3 = Color3.fromRGB(200, 140, 140)
+    end
+end
+
+-- ============================================================
+-- AutoPlay
+-- ============================================================
 local autoPlay = false
 local lastPly = -1
 local moveState = "idle"
@@ -1503,7 +1719,7 @@ local function autoPlayTick()
 
     lastPly = ply
     if not syncState(true) then
-        warn("[auto] syncState failed — cannot play")
+        warn("[auto] syncState failed")
         lastPly = -1
         return
     end
@@ -1512,42 +1728,33 @@ local function autoPlayTick()
 
     local stCurrent = { b = board, side = sideToMove, castling = castling, ep = enPassant }
     stCurrent.hash = computeHash(stCurrent)
-    local _, threatList = totalThreatValue(stCurrent, sideToMove)
-    local threatText = summarizeThreats(threatList, sideToMove)
     local scoreBefore = evaluate(stCurrent)
 
     local blacklist = failedMoves[ply] or {}
-    local myMove, score = getBestMove(fen, s.moves or {}, 5, blacklist)
+    local myMove, score, depth, fromBook = getBestMoveWithBook(fen, s.moves or {}, 5, blacklist)
     if not myMove then warn("[auto] no move"); return end
 
-    local brilliant, reason = isBrilliant(stCurrent, myMove, scoreBefore, score)
+    local brilliant = false
+    if not fromBook then
+        brilliant = isBrilliant(stCurrent, myMove, scoreBefore, score)
+    end
     local myUci = moveToUciStr(myMove)
 
-    local badge = ""
-    if brilliant then
-        badge = "⚡ BRILLIANT"
-        print("[auto] BRILLIANT:", myUci, "—", reason)
-    elseif threatText then
-        badge = threatText
-    end
-
-    myMoveLabel.Text = (badge ~= "" and badge .. "  —  " or "") .. myUci
+    myMoveLabel.Text = (fromBook and "📖 " or "🖥️ ") .. myUci .. (brilliant and " ⚡" or "")
     myMoveLabel.TextColor3 = brilliant and Color3.fromRGB(255, 215, 0)
-        or (threatText and Color3.fromRGB(255, 160, 80) or Color3.fromRGB(120, 225, 140))
+        or (fromBook and Color3.fromRGB(120, 200, 255) or Color3.fromRGB(120, 225, 140))
 
-    local _, oppThreatList = totalThreatValue(stCurrent, enemySide(sideToMove))
-    local oppThreatText = summarizeThreats(oppThreatList, enemySide(sideToMove))
-    oppMoveLabel.Text = oppThreatText or "Threats: —"
-    oppMoveLabel.TextColor3 = oppThreatText and Color3.fromRGB(255, 140, 140)
-        or Color3.fromRGB(150, 150, 160)
+    updateBookDisplay(s.ucis)
 
     clearGameArrows()
-    drawGameArrow(myUci, brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
+    local arrowColor = fromBook and Color3.fromRGB(80, 180, 255)
+        or (brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0))
+    drawGameArrow(myUci, arrowColor, ARROW_KEYS.myBest)
 
     task.wait(0.3 + math.random() * 0.7)
 
     local ok = performMove(myMove)
-    print("[auto] performMove:", ok, myUci)
+    print("[auto] performMove:", ok, myUci, "book=" .. tostring(fromBook))
     if ok then
         moveState = "confirming"
         attemptedUci = myUci; attemptedPly = ply; attemptedAt = os.clock()
@@ -1556,6 +1763,9 @@ local function autoPlayTick()
     end
 end
 
+-- ============================================================
+-- Handlers
+-- ============================================================
 local function findAndDraw()
     local s = liveSession()
     if not s then status.Text = "No live session"; return end
@@ -1568,36 +1778,27 @@ local function findAndDraw()
     stCurrent.hash = computeHash(stCurrent)
     local scoreBefore = evaluate(stCurrent)
 
-    local myMove, score, depth = getBestMove(fen, s.moves or {}, 5)
+    local myMove, score, depth, fromBook = getBestMoveWithBook(fen, s.moves or {}, 5)
     if not myMove then status.Text = "No move"; return end
 
-    local brilliant, reason = isBrilliant(stCurrent, myMove, scoreBefore, score)
+    local brilliant = false
+    if not fromBook then
+        brilliant = isBrilliant(stCurrent, myMove, scoreBefore, score)
+    end
     local myUci = moveToUciStr(myMove)
 
-    local _, threatList = totalThreatValue(stCurrent, sideToMove)
-    local threatText = summarizeThreats(threatList, sideToMove)
-
-    local badge = ""
-    if brilliant then
-        badge = "⚡ BRILLIANT"
-        print("[find] BRILLIANT:", myUci, "—", reason)
-    elseif threatText then
-        badge = threatText
-    end
-
-    myMoveLabel.Text = (badge ~= "" and badge .. "  —  " or "") .. myUci
+    myMoveLabel.Text = (fromBook and "📖 " or "🖥️ ") .. myUci .. (brilliant and " ⚡" or "")
     myMoveLabel.TextColor3 = brilliant and Color3.fromRGB(255, 215, 0)
-        or (threatText and Color3.fromRGB(255, 160, 80) or Color3.fromRGB(120, 225, 140))
+        or (fromBook and Color3.fromRGB(120, 200, 255) or Color3.fromRGB(120, 225, 140))
 
-    local _, oppThreatList = totalThreatValue(stCurrent, enemySide(sideToMove))
-    local oppThreatText = summarizeThreats(oppThreatList, enemySide(sideToMove))
-    oppMoveLabel.Text = oppThreatText or "Threats: —"
-    oppMoveLabel.TextColor3 = oppThreatText and Color3.fromRGB(255, 140, 140)
-        or Color3.fromRGB(150, 150, 160)
+    updateBookDisplay(s.ucis)
 
     clearGameArrows()
-    drawGameArrow(myUci, brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0), ARROW_KEYS.myBest)
-    status.Text = "depth " .. (depth or "?") .. " — " .. (brilliant and "BRILLIANT!" or "Best found")
+    local arrowColor = fromBook and Color3.fromRGB(80, 180, 255)
+        or (brilliant and Color3.fromRGB(255, 215, 0) or Color3.fromRGB(0, 220, 0))
+    drawGameArrow(myUci, arrowColor, ARROW_KEYS.myBest)
+
+    status.Text = fromBook and "Book move" or ("Depth " .. (depth or "?") .. " (engine)")
 end
 
 findBtn.Activated:Connect(function()
