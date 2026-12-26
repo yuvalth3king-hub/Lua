@@ -1,5 +1,6 @@
 -- ============================================================
--- ShokoEngine v8.3 | FIX: empty ucis = starting position
+-- ShokoEngine v8.4 | Stronger engine:
+--   passed pawns, king danger, razoring, delta pruning
 -- ============================================================
 print("[ShokoEngine] START")
 
@@ -57,7 +58,6 @@ local function uciSquare(u, pos)
     return (8 - r) * 8 + f
 end
 
--- Lenient FEN parser: accepts 3+ fields, defaults side "w", castling ""
 local function stateFromFen(fen)
     if type(fen) ~= "string" or #fen < 10 then return nil end
     local parts = {}
@@ -65,11 +65,7 @@ local function stateFromFen(fen)
     if #parts < 1 then return nil end
 
     local st = {
-        b = {},
-        side = parts[2] or "w",
-        castling = parts[3] or "",
-        ep = -1,
-        hash = 0,
+        b = {}, side = parts[2] or "w", castling = parts[3] or "", ep = -1, hash = 0,
     }
     for i = 0, 63 do st.b[i] = "" end
     if st.side ~= "w" and st.side ~= "b" then st.side = "w" end
@@ -98,7 +94,6 @@ local function stateFromFen(fen)
     return st
 end
 
--- FIX: handles empty table (starting position)
 local function stateFromUcis(ucis)
     if type(ucis) ~= "table" then return nil end
     local st = newGameState()
@@ -167,7 +162,6 @@ local function boardToFen(st)
     return table.concat(rows, "/") .. " " .. st.side .. " " .. c .. " " .. epStr .. " 0 1"
 end
 
--- FIX: syncState accepts empty ucis (= starting position)
 local _diagDone = false
 local function syncState(verbose)
     local s = App.session
@@ -202,7 +196,6 @@ local function syncState(verbose)
         end
     end
 
-    -- Try ucis — EVEN IF EMPTY (empty table = starting position)
     if type(s.ucis) == "table" then
         local st = stateFromUcis(s.ucis)
         if st then
@@ -291,9 +284,6 @@ end
 
 print("[ShokoEngine] Part 1 ready")
 -- === END PART 1 ===
--- ============================================================
--- Values, PST, directions
--- ============================================================
 local VALUES = { P=100, N=320, B=330, R=500, Q=900, K=0 }
 local PST = {
     P = { 0,0,0,0,0,0,0,0, 50,50,50,50,50,50,50,50, 10,10,20,30,30,20,10,10, 5,5,10,25,25,10,5,5, 0,0,0,20,20,0,0,0, 5,-5,-10,0,0,-10,-5,5, 5,10,10,-20,-20,10,10,5, 0,0,0,0,0,0,0,0 },
@@ -598,7 +588,7 @@ end
 print("[ShokoEngine] Part 2 ready")
 -- === END PART 2 ===
 -- ============================================================
--- Improved Evaluation
+-- Constants for eval
 -- ============================================================
 local PAWN_ISOLATED_PENALTY = -12
 local PAWN_DOUBLED_PENALTY = -10
@@ -608,6 +598,17 @@ local ROOK_OPEN_FILE_BONUS = 15
 local ROOK_SEMI_OPEN_BONUS = 8
 local KING_SHIELD_BONUS = 8
 
+-- NEW: Passed pawn bonus by distance from promotion
+-- dist 1 (imminent promotion) = 90, dist 6 (start) = 0
+local PASSED_BONUS_BY_DIST = { 0, 90, 70, 50, 30, 15, 0, 0 }
+
+-- NEW: King danger weights (per piece type)
+local KING_DANGER_WEIGHT = { Q = 6, R = 3, B = 2, N = 2, P = 1 }
+local KING_DANGER_SCALE = 3
+
+-- ============================================================
+-- Endgame detection
+-- ============================================================
 local function isEndgame(st)
     local total = 0
     for i = 0, 63 do
@@ -622,6 +623,74 @@ local function isEndgame(st)
     return total <= 13
 end
 
+-- NEW: Is this pawn passed?
+local function isPassedPawn(st, sqIdx, side)
+    local f = sqIdx % 8
+    local r = math.floor(sqIdx / 8)
+    local enemyPawn = side == "w" and "p" or "P"
+    local startR, endR
+    if side == "w" then
+        startR, endR = 0, r - 1
+    else
+        startR, endR = r + 1, 7
+    end
+    for _, df in ipairs({-1, 0, 1}) do
+        local nf = f + df
+        if nf >= 0 and nf < 8 then
+            for rr = startR, endR do
+                if rr >= 0 and rr < 8 then
+                    if st.b[rr * 8 + nf] == enemyPawn then return false end
+                end
+            end
+        end
+    end
+    return true
+end
+
+-- NEW: Passed pawn bonus (white - black)
+local function passedPawnBonus(st)
+    local whiteBonus, blackBonus = 0, 0
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p == "P" and isPassedPawn(st, i, "w") then
+            local dist = math.floor(i / 8)
+            whiteBonus = whiteBonus + (PASSED_BONUS_BY_DIST[dist + 1] or 0)
+        elseif p == "p" and isPassedPawn(st, i, "b") then
+            local dist = 7 - math.floor(i / 8)
+            blackBonus = blackBonus + (PASSED_BONUS_BY_DIST[dist + 1] or 0)
+        end
+    end
+    return whiteBonus - blackBonus
+end
+
+-- NEW: King danger (Chebyshev distance-based attacker count)
+local function kingDanger(st, side)
+    local kSq = findKing(st, side)
+    if kSq < 0 then return 0 end
+    local kf, kr = kSq % 8, math.floor(kSq / 8)
+    local danger = 0
+    local enemy = enemySide(side)
+
+    for i = 0, 63 do
+        local p = st.b[i]
+        if p ~= "" and colorOf(p) == enemy then
+            local f, r = i % 8, math.floor(i / 8)
+            local df = math.abs(f - kf)
+            local dr = math.abs(r - kr)
+            if df <= 2 and dr <= 2 then
+                local u = p:upper()
+                local w = KING_DANGER_WEIGHT[u] or 0
+                if w > 0 then
+                    local dist = math.max(df, dr)
+                    danger = danger + w * (3 - dist)
+                end
+            end
+        end
+    end
+    return danger * KING_DANGER_SCALE
+end
+
+-- Existing: king shield
 local function kingShield(st, kingSq, side)
     if kingSq < 0 then return 0 end
     local kf = kingSq % 8
@@ -641,6 +710,7 @@ local function kingShield(st, kingSq, side)
     return count
 end
 
+-- Existing: pawn structure (doubled, isolated, connected)
 local function pawnStructureEval(st)
     local score = 0
     local filesWhite, filesBlack = {}, {}
@@ -677,6 +747,9 @@ local function pawnStructureEval(st)
     return score, filesWhite, filesBlack
 end
 
+-- ============================================================
+-- Evaluate (with passed pawns + king danger)
+-- ============================================================
 local function evaluate(st)
     local score, b = 0, st.b
     local endgame = isEndgame(st)
@@ -706,6 +779,10 @@ local function evaluate(st)
     local ps, filesW, filesB = pawnStructureEval(st)
     score = score + (st.side == "w" and ps or -ps)
 
+    -- NEW: passed pawns
+    score = score + passedPawnBonus(st)
+
+    -- Rook on open/semi-open file
     for _, rSq in ipairs(whiteRooks) do
         local f = rSq % 8
         if filesW[f] == 0 and filesB[f] == 0 then score = score + ROOK_OPEN_FILE_BONUS
@@ -717,16 +794,26 @@ local function evaluate(st)
         elseif filesB[f] == 0 then score = score - ROOK_SEMI_OPEN_BONUS end
     end
 
+    -- King shield (non-endgame)
     if not endgame then
         local wShield = kingShield(st, findKing(st, "w"), "w")
         local bShield = kingShield(st, findKing(st, "b"), "b")
         score = score + wShield * KING_SHIELD_BONUS - bShield * KING_SHIELD_BONUS
     end
 
+    -- NEW: king danger (non-endgame — in endgame, kings are targets of pawn races, not attacks)
+    if not endgame then
+        local wDanger = kingDanger(st, "w")
+        local bDanger = kingDanger(st, "b")
+        score = score - wDanger + bDanger
+    end
+
     return st.side == "w" and score or -score
 end
 
--- Quiescence
+-- ============================================================
+-- Quiescence (with NEW delta pruning)
+-- ============================================================
 local function quiescence(st, alpha, beta, depthLeft)
     depthLeft = depthLeft or 4
     local standPat = evaluate(st)
@@ -750,20 +837,32 @@ local function quiescence(st, alpha, beta, depthLeft)
 
     local mySide = st.side
     for _, m in ipairs(captures) do
-        local undo = makeMove(st, m)
-        if not IsAttacked(st, findKing(st, mySide), st.side) then
-            local score = -quiescence(st, -beta, -alpha, depthLeft - 1)
-            unmakeMove(st, m, undo)
-            if score >= beta then return beta end
-            if score > alpha then alpha = score end
-        else
-            unmakeMove(st, m, undo)
+        -- NEW: delta pruning — skip captures that can't possibly improve alpha
+        local skip = false
+        if m.captured ~= "" and m.promo == "" then
+            local capValue = VALUES[m.captured:upper()] or 0
+            if standPat + capValue + 200 < alpha then
+                skip = true
+            end
+        end
+        if not skip then
+            local undo = makeMove(st, m)
+            if not IsAttacked(st, findKing(st, mySide), st.side) then
+                local score = -quiescence(st, -beta, -alpha, depthLeft - 1)
+                unmakeMove(st, m, undo)
+                if score >= beta then return beta end
+                if score > alpha then alpha = score end
+            else
+                unmakeMove(st, m, undo)
+            end
         end
     end
     return alpha
 end
 
+-- ============================================================
 -- Transposition Table
+-- ============================================================
 local TT_SIZE = 100000
 local TT = {}
 local TT_EXACT, TT_LOWER, TT_UPPER = 1, 2, 3
@@ -792,7 +891,9 @@ local function ttProbe(hash, depth, alpha, beta)
     return nil, e.move
 end
 
--- Search
+-- ============================================================
+-- Search (with NEW razoring)
+-- ============================================================
 local killers = {}
 local history = {}
 
@@ -825,6 +926,15 @@ local function search(st, depth, alpha, beta, allowNull)
 
     if depth == 0 and inCheck then depth = 1 end
     if depth <= 0 then return quiescence(st, alpha, beta, 4) end
+
+    -- NEW: razoring — quick quiescence check at depth 1
+    if depth == 1 and not inCheck and not isEndgame(st) then
+        local standPat = evaluate(st)
+        if standPat + 300 < alpha then
+            local qScore = quiescence(st, alpha, beta, 4)
+            if qScore < alpha then return qScore end
+        end
+    end
 
     local ttScore, ttMove = ttProbe(st.hash, depth, alpha, beta)
     if ttScore then return ttScore end
@@ -1029,9 +1139,6 @@ end
 
 print("[ShokoEngine] Part 3 ready")
 -- === END PART 3 ===
--- ============================================================
--- Threats
--- ============================================================
 local function findAttacks(st, bySide)
     local b, attacks = st.b, {}
     for i = 0, 63 do
@@ -1108,7 +1215,6 @@ local function summarizeThreats(attacks, side)
     return "⚠️ " .. (names[u] or "piece") .. " threatened"
 end
 
--- Brilliant (safe hash init)
 local function isBrilliant(st, move, scoreBefore, scoreAfter)
     if not st.hash then st.hash = computeHash(st) end
     local movingPiece = st.b[move.from]
@@ -1135,7 +1241,6 @@ local function isBrilliant(st, move, scoreBefore, scoreAfter)
     return false, nil
 end
 
--- Arrows
 local ARROW_KEYS = { myBest = "shokoengine_my_best" }
 
 local function algToIndex64(alg)
@@ -1164,7 +1269,6 @@ local function drawGameArrow(uci, color, key)
     pcall(App.board.setArrow, App.board, key, fromIdx, toIdx, color, 0.5)
 end
 
--- Session helpers
 local function liveSession()
     local s = App and App.session
     if not s then return nil end
@@ -1192,7 +1296,6 @@ local function isMyTurn(s)
     return true
 end
 
--- performMove
 local function clickSquare(boardGui, idx)
     local fr = boardGui and boardGui:FindFirstChild("S" .. tostring(idx + 1))
     if not fr or not fr:IsA("GuiObject") then return false end
@@ -1240,9 +1343,6 @@ end
 
 print("[ShokoEngine] Part 4 ready")
 -- === END PART 4 ===
--- ============================================================
--- GUI
--- ============================================================
 local parentGui = LocalPlayer:WaitForChild("PlayerGui")
 pcall(function()
     local old = parentGui:FindFirstChild("ShokoEngineHelper")
@@ -1364,7 +1464,6 @@ end
 local findBtn = makeButton("Find Move", Color3.fromRGB(58, 138, 92), 12)
 local autoBtn = makeButton("Auto: Off", Color3.fromRGB(72, 92, 138), 152)
 
--- AutoPlay
 local autoPlay = false
 local lastPly = -1
 local moveState = "idle"
@@ -1457,7 +1556,6 @@ local function autoPlayTick()
     end
 end
 
--- Handlers
 local function findAndDraw()
     local s = liveSession()
     if not s then status.Text = "No live session"; return end
